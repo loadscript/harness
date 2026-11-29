@@ -17027,7 +17027,7 @@ stopAllButton.addEventListener('click', (event) => {
 });
 
 // ---------------------------------------------------------------------------
-// Create harness panel
+// Create harness dialog
 // ---------------------------------------------------------------------------
 
 const createPanel = createCreateHarnessPanel({

@@ -677,18 +677,19 @@ it('keeps the agent configuration reachable from the composer button at every wi
     expect(document.querySelector('.agent-dialog')).toBeNull();
 });
 
-it('keeps the create-harness close button plain icon-button (F2)', async () => {
+it('opens the create-harness form in the shared dialog with its close control (F2)', async () => {
     await boot();
 
     byClass('.new-harness', 'button').click();
-    const close = document.querySelector<HTMLButtonElement>('.create-harness .icon-button');
-    if (close === null) throw new Error('missing create close button');
+    // The form is modal now: it lives in `.dialog-body`, and the dialog header owns
+    // the close control instead of a second icon-button inside the form.
+    expect(document.querySelector('.dialog .create-harness')).not.toBeNull();
+    const close = document.querySelector<HTMLButtonElement>('.dialog-close');
+    if (close === null) throw new Error('missing dialog close button');
 
-    // No `tools-toggle` (or any second) class: the create form's close keeps its own
-    // base rule and therefore its previous 0 6px / borderless / 16px look.
-    expect(close.className).toBe('icon-button');
+    expect(close.className).toBe('dialog-close');
     expect(close.textContent).toBe('×');
-    expect(close.getAttribute('aria-label')).toBe('Close new harness form');
+    expect(close.getAttribute('aria-label')).toBe('Close');
 });
 
 // --- CSS: compact only inside the phone breakpoint -------------------------

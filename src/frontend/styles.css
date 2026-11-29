@@ -766,11 +766,12 @@ body.is-resizing-rail {
 
 /* Create harness ------------------------------------------------------- */
 
+/* The form is the content of the shared modal (`ui/dialog.ts`), so the dialog's
+   body owns the gutter, frame and background. This class only stacks the form. */
 .create-harness {
-    padding: 12px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    background: var(--bg-input);
+    display: flex;
+    flex-direction: column;
+    min-width: min(440px, 100%);
 }
 
 .create-form {

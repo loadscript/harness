@@ -1,4 +1,4 @@
-// The "create harness" form shown in the left rail.
+// The "create harness" form, opened as a modal dialog.
 //
 // A harness is a team of existing preset agents, not a prompt editor. The form
 // therefore asks only for identity (name/title) and composition:
@@ -15,11 +15,14 @@
 //   - src/frontend/contract.ts — the rank ladder helpers (`rankLabelOf`/`stepRank`)
 //   - src/frontend/api.ts — POST /harnesses
 //   - src/frontend/main.ts — mounts the panel, appends the returned descriptor
+//   - src/frontend/ui/dialog.ts — the modal shell that hosts the form
 //   - src/frontend/styles.css — `.create-harness`, `.create-*`
 
 import type { AgentRank } from '../../types';
 import type { AgentDescriptor, CreateHarnessRequest } from '../../server/protocol';
 import { HIGHEST_RANK, LOWEST_RANK, rankLabelOf, stepRank } from '../contract';
+import { openDialog } from './dialog';
+import type { DialogHandle } from './dialog';
 
 export type CreateHarnessOptions = {
     // Read on every open so a later bootstrap/refresh is reflected.
@@ -69,14 +72,6 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
     element.setAttribute('aria-label', 'New harness');
 
     const form = el('form', 'create-form');
-
-    const head = el('div', 'create-head');
-    const heading = el('h2', 'create-title', 'New harness');
-    heading.id = 'create-harness-title';
-    const closeButton = el('button', 'icon-button', '×');
-    closeButton.type = 'button';
-    closeButton.setAttribute('aria-label', 'Close new harness form');
-    head.append(heading, closeButton);
 
     // --- identity ---------------------------------------------------------
     const nameField = el('label', 'field');
@@ -139,7 +134,7 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
     actions.append(cancelButton, submitButton);
 
     form.append(nameField, titleField, entryField, teamLabel, addRow, chosen, hint, error, actions);
-    element.append(head, form);
+    element.append(form);
 
     // The drafted team. `entry` is the routing agent and is always a member;
     // `added` holds the OTHER members in add order. Ranks are per member in `ranks`,
@@ -378,6 +373,22 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
         renderChosen();
     };
 
+    // A fresh draft starts with EVERY preset agent already on the team: the common
+    // case is a harness that uses the whole catalogue, and removing the agents it does
+    // not need is less work than adding them all. The entry agent stays the first
+    // agent (or the one chosen on a previous open) and every other agent joins at
+    // Rank B, the rank the lead can delegate to at once. Both facts are still editable
+    // through the entry select and the chip steppers.
+    const selectEveryAgent = (): void => {
+        added = options
+            .agents()
+            .map((agent) => agent.name)
+            .filter((name) => name !== entry);
+        for (const name of added) ranks.set(name, DEFAULT_MEMBER_RANK);
+        renderAgentOptions();
+        renderChosen();
+    };
+
     const reset = (): void => {
         nameInput.value = '';
         titleInput.value = '';
@@ -386,6 +397,7 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
         setError();
         setSubmitting(false);
         renderEntryOptions();
+        selectEveryAgent();
     };
 
     form.addEventListener('submit', (event) => {
@@ -447,28 +459,38 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
         );
     });
 
+    // The modal handle. `open()` mounts the form inside a fresh dialog layer; the
+    // dialog owns Escape, the backdrop, focus trapping and focus restoration, and its
+    // close path is the only place `onCancel` runs.
+    let handle: DialogHandle | undefined;
+
     const open = (): void => {
+        if (handle !== undefined) return;
+
         reset();
-        renderEntryOptions();
         element.hidden = false;
+        handle = openDialog({
+            title: 'New harness',
+            content: element,
+            onClose: () => {
+                handle = undefined;
+                element.hidden = true;
+                options.onCancel();
+            }
+        });
         nameInput.focus();
     };
 
     const close = (): void => {
-        element.hidden = true;
-        options.onCancel();
+        handle?.close();
     };
 
-    closeButton.addEventListener('click', close);
     cancelButton.addEventListener('click', close);
-    element.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') close();
-    });
 
     return {
         element,
         open,
         close,
-        isOpen: () => !element.hidden
+        isOpen: () => handle !== undefined
     };
 };

@@ -44,10 +44,13 @@ const submit = (): void => {
 };
 
 describe('createCreateHarnessPanel', () => {
-    it('opens with the first preset as entry agent and one-agent empty state', () => {
+    it('opens in a dialog with the first preset as entry agent and every preset on the team', () => {
         const { panel } = mount();
 
         expect(panel.isOpen()).toBe(true);
+        // The form is a modal, not an inline rail section.
+        expect(document.querySelector('.dialog .create-harness')).not.toBeNull();
+        expect(document.querySelector('.dialog-title')?.textContent).toBe('New harness');
         expect(byClass('.create-entry', 'select').value).toBe('instruct');
         // F4/R3: every option reads the single-word display title; the slug stays the
         // option VALUE (what the form submits) and is never rendered as text.
@@ -56,18 +59,26 @@ describe('createCreateHarnessPanel', () => {
             'Summarizer',
             'Workspace'
         ]);
+        // Every preset starts on the team, so nothing is left to add.
         expect(
             [...byClass('.create-agent-select', 'select').options].map((option) => option.textContent)
-        ).toEqual(['Summarizer · Rank B', 'Workspace · Rank B']);
+        ).toEqual(['No agents left to add']);
         expect(byClass('.create-form', 'form').textContent).not.toContain('summarizer');
         expect(byClass('.create-form', 'form').textContent).not.toContain('workspace');
-        // The entry agent is always chosen, so there is no empty state on open: the strip shows
-        // exactly one chip — the entry agent — and the add select offers everyone else.
+        // There is no empty state on open: the strip shows every preset, the entry agent
+        // flagged and each member carrying its own rank.
         expect(document.querySelector('.create-empty')).toBeNull();
         expect([...document.querySelectorAll<HTMLElement>('.create-chip')].map((chip) => [chip.dataset.agent, chip.dataset.entry ?? ''])).toEqual([
-            ['instruct', 'true']
+            ['instruct', 'true'],
+            ['summarizer', ''],
+            ['workspace', '']
         ]);
-        expect(byClass('.create-agent-select', 'select').disabled).toBe(false);
+        expect([...document.querySelectorAll('.create-chip-rank-value')].map((node) => node.textContent)).toEqual([
+            'Rank A',
+            'Rank B',
+            'Rank B'
+        ]);
+        expect(byClass('.create-agent-select', 'select').disabled).toBe(true);
     });
 
     it('rejects an invalid or duplicate name before calling the server', async () => {
@@ -101,15 +112,13 @@ describe('createCreateHarnessPanel', () => {
         const entrySelect = byClass('.create-entry', 'select');
         entrySelect.value = 'workspace';
         entrySelect.dispatchEvent(new Event('change', { bubbles: true }));
-        // The entry agent can never be added as its own member.
+        // The default team already holds every agent. Changing the entry role drops the
+        // new entry agent from the added list (a roster never names an agent twice), so
+        // the agent the picker can still offer is the previous entry agent, `instruct`.
         expect([...byClass('.create-agent-select', 'select').options].map((option) => option.value)).toEqual([
-            'instruct',
-            'summarizer'
+            'instruct'
         ]);
 
-        const addSelect = byClass('.create-agent-select', 'select');
-        addSelect.value = 'summarizer';
-        byClass('.create-agent-add', 'button').click();
         // The chip strip is the WHOLE team: the entry agent first (flagged `data-entry` and with
         // the `entry` flag word), then every added member. Rank steps render on every chip, entry
         // agent included, because a rank is a per-member fact rather than a property of one slot.
@@ -123,7 +132,7 @@ describe('createCreateHarnessPanel', () => {
             'Summarizer'
         ]);
         expect([...document.querySelectorAll('.create-chip-rank-value')].map((node) => node.textContent)).toEqual([
-            'Rank A',
+            'Rank B',
             'Rank B'
         ]);
         expect(document.querySelectorAll('.create-chip-flag')).toHaveLength(1);
@@ -146,44 +155,51 @@ describe('createCreateHarnessPanel', () => {
             title: 'release-captain',
             agents: ['workspace', 'summarizer'],
             entry: 'workspace',
-            ranks: { workspace: 'A', summarizer: 'B' }
+            ranks: { workspace: 'B', summarizer: 'B' }
         });
         expect(onCancel).toHaveBeenCalledTimes(1);
         expect(panel.isOpen()).toBe(false);
-        // The form is reset for the next harness: the added member is gone and only the entry
-        // agent's own chip remains.
-        expect(byClass('.create-name', 'input').value).toBe('');
-        expect(document.querySelectorAll('.create-chip')).toHaveLength(1);
+        // The form is reset for the next harness: every preset is selected again. The
+        // dialog layer is gone, so the panel's own subtree is inspected directly.
+        expect(panel.element.querySelector<HTMLInputElement>('.create-name')?.value).toBe('');
+        expect(panel.element.querySelectorAll('.create-chip')).toHaveLength(3);
     });
 
     it('removes a chosen member and drops a changed entry agent from the chip list', () => {
         const { panel } = mount();
 
         byClass('.create-name', 'input').value = 'triage';
-        byClass('.create-agent-select', 'select').value = 'summarizer';
-        byClass('.create-agent-add', 'button').click();
 
+        // The default team is every preset: remove one added member.
         const chipRemove = byClass('.chip-remove', 'button');
         chipRemove.click();
-        // Only the ADDED member had a remove control, so the strip keeps the entry agent's chip.
-        expect(document.querySelectorAll('.create-chip')).toHaveLength(1);
-        expect(document.querySelector<HTMLElement>('.create-chip')?.dataset.agent).toBe('instruct');
+        // Only an ADDED member has a remove control, so the entry agent's chip stays.
+        expect([...document.querySelectorAll<HTMLElement>('.create-chip')].map((chip) => chip.dataset.agent)).toEqual([
+            'instruct',
+            'workspace'
+        ]);
+        expect(document.querySelector<HTMLElement>('.create-chip')?.dataset.entry).toBe('true');
+        // The removed member is offered by the add picker again.
+        expect([...byClass('.create-agent-select', 'select').options].map((option) => option.value)).toEqual([
+            'summarizer'
+        ]);
 
-        // Choosing an entry agent that is already a member drops it from the added list, because a roster can name an agent once.
-        byClass('.create-agent-select', 'select').value = 'summarizer';
+        // Add it back, then promote it to the entry role: the roster can name an agent
+        // only once, so the promotion drops it from the added list.
         byClass('.create-agent-add', 'button').click();
         const entrySelect = byClass('.create-entry', 'select');
         entrySelect.value = 'summarizer';
         entrySelect.dispatchEvent(new Event('change', { bubbles: true }));
 
-        // The roster is now just the entry agent: the chip strip shows it once, flagged, and the
-        // add select offers the two members that are not on the team.
-        expect(document.querySelectorAll('.create-chip')).toHaveLength(1);
-        expect(document.querySelector<HTMLElement>('.create-chip')?.dataset.agent).toBe('summarizer');
-        expect(document.querySelector<HTMLElement>('.create-chip')?.dataset.entry).toBe('true');
+        // The roster keeps the new entry agent plus the other member that was still on
+        // the team; the old entry agent (`instruct`) is not added implicitly.
+        const chips = [...document.querySelectorAll<HTMLElement>('.create-chip')];
+        expect(chips.map((chip) => [chip.dataset.agent, chip.dataset.entry ?? ''])).toEqual([
+            ['summarizer', 'true'],
+            ['workspace', '']
+        ]);
         expect([...byClass('.create-agent-select', 'select').options].map((option) => option.value)).toEqual([
-            'instruct',
-            'workspace'
+            'instruct'
         ]);
         expect(panel.isOpen()).toBe(true);
     });

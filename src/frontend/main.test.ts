@@ -2369,11 +2369,10 @@ it('creates a harness from preset agents with an entry agent and per-member rank
     entrySelect.value = 'workspace';
     entrySelect.dispatchEvent(new Event('change', { bubbles: true }));
 
-    // The add picker cannot offer the agent already chosen as the entry agent.
+    // The add picker cannot offer an agent already on the team: after the default
+    // all-agent selection and the entry change, only the old entry agent is addable.
     const secondary = byClass('.create-agent-select', 'select');
-    expect([...secondary.options].map((option) => option.value)).toEqual(['instruct', 'summarizer']);
-    secondary.value = 'summarizer';
-    byClass('.create-agent-add', 'button').click();
+    expect([...secondary.options].map((option) => option.value)).toEqual(['instruct']);
 
     // One chip per member, entry agent first: the chip IS the rank stepper, and the routing
     // agent's rank is just its rank — choosing it as the entry agent does not make it Rank A.
@@ -2390,11 +2389,12 @@ it('creates a harness from preset agents with an entry agent and per-member rank
     expect(post?.body).toEqual({
         name: 'release-captain',
         title: 'Release captain',
-        // The roster is sent explicitly (entry first) and every member states its own letter: the
-        // create form defaults the entry agent to Rank A and each added member to Rank B.
+        // The roster is sent explicitly (entry first) and every member states its own letter:
+        // the create form starts with every preset selected — the entry agent at Rank A and each
+        // added member at Rank B. Promoting an existing member to the entry role keeps its rank.
         agents: ['workspace', 'summarizer'],
         entry: 'workspace',
-        ranks: { workspace: 'A', 'summarizer': 'B' }
+        ranks: { workspace: 'B', 'summarizer': 'B' }
     });
 
     // The server's descriptor wins: the new harness is listed and selected.
@@ -2408,7 +2408,7 @@ it('creates a harness from preset agents with an entry agent and per-member rank
     expect(document.querySelector('.harness-id')?.textContent).toBe('');
     expect(byClass('.harness-id', 'span').hidden).toBe(true);
     expect(agentNames()).toEqual(['Workspace', 'Summarizer']);
-    expect(agentRanks()).toEqual(['A', 'B']);
+    expect(agentRanks()).toEqual(['B', 'B']);
     // R21.2: no right-rail core list follows the new harness; the global tools view
     // (detached while the chat is showing) carries that status instead.
     expect(document.querySelector('.core-tools')).toBeNull();
@@ -4501,9 +4501,11 @@ it('creates the first harness from the empty-catalogue state, then selects it', 
     expect(post?.body).toEqual({
         name: 'release-captain',
         title: 'Release captain',
-        agents: ['instruct'],
+        // Every preset starts selected: the entry agent first at Rank A, every other
+        // member at Rank B.
+        agents: ['instruct', 'summarizer', 'workspace'],
         entry: 'instruct',
-        ranks: { instruct: 'A' }
+        ranks: { instruct: 'A', summarizer: 'B', workspace: 'B' }
     });
     expect(canonicalReads.filter((url) => url.split('?')[0] === '/v1/harness/harnesses')).toEqual([
         '/v1/harness/harnesses?limit=25',
