@@ -1216,6 +1216,11 @@ export const frozenDescriptorOf = (definition: SessionDefinitionResource): Harne
         agents: [...card.agents],
         tools: [...card.tools],
         ...(card.coreTools === undefined ? {} : { coreTools: [...card.coreTools] }),
+        // T7: the frozen harness-wide default model rides the same mapper. A session's
+        // inherited agents resolve to this value, so dropping it would make an archived
+        // conversation's "Inherit" labels fall back to the session model and print a
+        // model that conversation never ran.
+        ...(card.defaultModel === undefined ? {} : { defaultModel: card.defaultModel }),
         ...(card.agentModels === undefined ? {} : { agentModels: { ...card.agentModels } }),
         ...(card.agentInstructions === undefined ? {} : { agentInstructions: { ...card.agentInstructions } }),
         // T4/R2: the identity colours ride the same mapper, and dropping them here would be

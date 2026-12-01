@@ -41,6 +41,22 @@
     letter-spacing: 0.08em;
 }
 
+/* T7: the harness DEFAULT MODEL row, above the roster strip. One caption and the
+   select share a line; the select takes the remaining width so the model id is
+   readable without widening the dialog. It is a <label>, so the caption is also the
+   select's visible/accessibility name. */
+.agent-dialog-default-model {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.agent-dialog-default-model-select {
+    flex: 1;
+    min-width: 0;
+}
+
 /* The roster strip. A three-column grid, so the team reads as one evenly spaced list
    instead of a ragged wrap: every badge gets the same column width, every row the same
    gap, and a badge that needs scrolling to see never exists (the strip grows downward

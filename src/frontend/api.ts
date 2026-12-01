@@ -1695,6 +1695,12 @@ export type HarnessCardView = {
     ranks?: Partial<Record<string, AgentRank>>;
     agents: string[];
     tools: string[];
+    // T7: THE HARNESS-WIDE DEFAULT MODEL (wire `default_model`, ../shared/harness-api.ts
+    // `HarnessCard.default_model`). A BASELINE for members without an `agentModels` entry — the
+    // resolution order is explicit override, then this value, then the session/global model.
+    // Optional and copied only when the source states it, so a card that never configured a
+    // default keeps its exact previous shape. Session scope freezes this value at creation.
+    defaultModel?: string;
     builtin: boolean;
     definitionRevision: number;
     agentModels?: Record<string, string>;
@@ -1743,6 +1749,14 @@ export const descriptorOf = (card: HarnessCard | HarnessDefinition): HarnessCard
     })(),
     agents: [...card.agents],
     tools: [...card.tools],
+    // T7: `default_model` -> `defaultModel`, with the same "stated only when set" rule as
+    // the maps below. This is a scalar, so an empty string is not a stored default: the
+    // contract stores "no default" as an absent field (../shared/harness-api.ts
+    // `CreateHarnessRequest.default_model`), and inventing `''` here would turn the
+    // dialog's untouched field into a touched clear on its first save.
+    ...('default_model' in card && typeof card.default_model === 'string' && card.default_model.trim().length > 0
+        ? { defaultModel: card.default_model.trim() }
+        : {}),
     builtin: card.builtin,
     definitionRevision: card.definition_revision,
     ...('agent_models' in card && card.agent_models !== undefined ? { agentModels: { ...card.agent_models } } : {}),

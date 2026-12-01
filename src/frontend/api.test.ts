@@ -1135,7 +1135,16 @@ describe('harness mutations', () => {
         expect(
             await module.createHarness({ name: 'release-captain', title: 'Release captain', agents: ['instruct', 'helper'], entry: 'instruct', ranks: { helper: 'B' }})
         ).toEqual(custom);
-        expect(await module.updateHarness('a/b', { entry: 'helper', ranks: { instruct: 'B' }})).toEqual(custom);
+        expect(
+            await module.updateHarness('a/b', {
+                entry: 'helper',
+                ranks: { instruct: 'B' },
+                // T7: the canonical scalar/whole-map spellings travel verbatim; a touched
+                // UNSET default is `null`, never an empty string.
+                agent_models: {},
+                default_model: null
+            })
+        ).toEqual(custom);
 
         expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
             ['GET', '/v1/harness/agents?limit=25', undefined],
@@ -1144,7 +1153,7 @@ describe('harness mutations', () => {
                 '/v1/harness/harnesses',
                 { name: 'release-captain', title: 'Release captain', agents: ['instruct', 'helper'], entry: 'instruct', ranks: { helper: 'B' }}
             ],
-            ['PATCH', '/v1/harness/harnesses/a%2Fb', { entry: 'helper', ranks: { instruct: 'B' }}]
+            ['PATCH', '/v1/harness/harnesses/a%2Fb', { entry: 'helper', ranks: { instruct: 'B' }, agent_models: {}, default_model: null }]
         ]);
     });
 });
@@ -1651,6 +1660,25 @@ describe('descriptor rows', () => {
 
         expect(definition.agent_colors).toEqual({ instruct: '#ff6600', summarizer: '#4ade80' });
         expect(view.agentColors).toEqual({ instruct: '#000000', summarizer: '#4ade80' });
+    });
+
+    it('maps the harness default model only when it names a non-blank id', async () => {
+        const module = await import('./api');
+
+        // T7: `default_model` is the harness-wide baseline every non-overridden member
+        // inherits. A set id maps, trimmed, to `defaultModel`.
+        const view = module.descriptorOf(card({ default_model: '  top/model  ' }) as never);
+        expect(view.defaultModel).toBe('top/model');
+
+        // Absent, `null`, a blank string and a non-string all mean "no default": the key
+        // stays off the descriptor, so an untouched dialog cannot think it has a value to
+        // clear and a card that never configured one keeps its pre-T7 shape.
+        for (const value of [undefined, null, '', '   ', 7]) {
+            const row = value === undefined ? card() : card({ default_model: value });
+            expect(Object.prototype.hasOwnProperty.call(module.descriptorOf(row as never), 'defaultModel')).toBe(
+                false
+            );
+        }
     });
 
     it('leaves agentColors absent for a card row, and reads a null wire field as no colours', async () => {

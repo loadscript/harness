@@ -361,11 +361,11 @@ describe('the roster strip', () => {
 
         expect(byClass('.dialog-title', 'h2').textContent).toBe('Agents · Instruct');
         expect(tabsOf()).toEqual([
-            ['instruct', 'true', true, 'Instruct', 'm1'],
+            ['instruct', 'true', true, 'Instruct', 'Inherit · m1'],
             // T7b: a rostered member the catalogue does not describe is named by its id — it IS a
             // member of this team (`legacy` may be a profile the server dropped or an agent a
             // session invented), and 'Agent' would make two of them indistinguishable.
-            ['legacy', '', false, 'legacy', 'm1']
+            ['legacy', '', false, 'legacy', 'Inherit · m1']
         ]);
 
         // R3: no dropdown, no duplicate Team section, no explanation paragraph, and no
@@ -402,8 +402,8 @@ describe('the roster strip', () => {
         // `reviewer` is in the trusted catalogue but not on the team, so it has no
         // badge at all; it reaches the strip through `[+]`.
         expect(tabsOf()).toEqual([
-            ['instruct', 'true', true, 'Instruct', 'm1'],
-            ['research', '', false, 'Researcher', 'm1']
+            ['instruct', 'true', true, 'Instruct', 'Inherit · m1'],
+            ['research', '', false, 'Researcher', 'Inherit · m1']
         ]);
         expect(document.querySelector('.agent-dialog-tab[data-agent="reviewer"]')).toBeNull();
     });
@@ -709,8 +709,8 @@ describe('the add picker', () => {
         // Cancelling an add is not a removal: the saved team never listed that agent, so
         // the roster is back to the server state and there is nothing to send.
         expect(tabsOf()).toEqual([
-            ['instruct', 'true', true, 'Instruct', 'm1'],
-            ['research', '', false, 'Researcher', 'm1']
+            ['instruct', 'true', true, 'Instruct', 'Inherit · m1'],
+            ['research', '', false, 'Researcher', 'Inherit · m1']
         ]);
         // The action is always pressable: with the empty delta the press dismisses the
         // dialog instead of writing, and it never sends.
@@ -1194,7 +1194,7 @@ describe('drafts', () => {
         selectAgent('research');
         removeButton().click();
 
-        expect(tabsOf()).toEqual([['instruct', 'true', true, 'Instruct', 'm1']]);
+        expect(tabsOf()).toEqual([['instruct', 'true', true, 'Instruct', 'Inherit · m1']]);
         expect(byClass('.agent-dialog-config', 'section').dataset.agent).toBe('instruct');
 
         applyButton().click();
@@ -1361,12 +1361,185 @@ describe('the transactional action', () => {
         // invented badge, no dropped instruction, no dropped model choice.
         dialog = openAgentDialog(base({ onApply: apply.onApply }));
         expect(tabsOf()).toEqual([
-            ['instruct', 'true', true, 'Instruct', 'm1'],
-            ['research', '', false, 'Researcher', 'm1']
+            ['instruct', 'true', true, 'Instruct', 'Inherit · m1'],
+            ['research', '', false, 'Researcher', 'Inherit · m1']
         ]);
         expect(instructionBox().value).toBe('Answer directly.');
         expect(modelSelect().value).toBe('');
         expect(apply.calls).toEqual([]);
+    });
+});
+
+// T7: THE HARNESS DEFAULT MODEL. Harness scope gets the top control above the roster
+// strip; session scope does not, because the frozen definition's default cannot move.
+// Every per-agent inherit label reads the same draft, so one change updates them all
+// before anything is sent, and the delta stays local until the action.
+describe('the harness default model', () => {
+    it('sits above the tab strip, labels the stored default, and is absent for a session', () => {
+        dialog = openAgentDialog(
+            base({
+                models: {
+                    models: {},
+                    catalogue: ['m1', 'm2'],
+                    fallbackModel: 'm1',
+                    defaultModel: 'top/one',
+                    editable: true
+                }
+            })
+        );
+
+        const select = byClass('.agent-dialog-default-model-select', 'select');
+        expect(select.getAttribute('aria-label')).toBe('Default model');
+        expect([...select.options].map((option) => option.textContent)).toEqual([
+            'Use session model · m1',
+            'm1',
+            'm2',
+            'top/one'
+        ]);
+        expect(select.value).toBe('top/one');
+        // The control is OUTSIDE the tablist and before it in document order.
+        expect(select.closest('.agent-dialog-chooser')).not.toBeNull();
+        const chooser = byClass('.agent-dialog-chooser', 'section');
+        expect([...chooser.children].map((node) => node.className)).toEqual([
+            'agent-dialog-default-model',
+            'agent-dialog-tabs'
+        ]);
+        expect(tabsOf().map((tab) => tab[4])).toEqual(['Inherit · top/one', 'Inherit · top/one']);
+
+        dialog.close();
+        dialog = openAgentDialog(
+            base({
+                scope: 'session',
+                models: {
+                    models: { instruct: 'm2' },
+                    catalogue: ['m1', 'm2'],
+                    fallbackModel: 'm1',
+                    inheritedModels: { instruct: 'frozen/default', research: 'frozen/default' },
+                    editable: true,
+                    session: true
+                }
+            })
+        );
+
+        expect(document.querySelector('.agent-dialog-default-model')).toBeNull();
+        expect(modelSelect('instruct').options[0].textContent).toBe('Inherit · frozen/default');
+    });
+
+    it('updates every inherited label from the draft and sends one default delta', async () => {
+        const apply = applyOf();
+        dialog = openAgentDialog(base({ onApply: apply.onApply }));
+
+        const select = byClass('.agent-dialog-default-model-select', 'select');
+        expect(select.value).toBe('');
+        expect(tabsOf().map((tab) => tab[4])).toEqual(['Inherit · m1', 'Inherit · m1']);
+
+        select.value = 'm2';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+
+        // Immediate: no request yet, and BOTH tabs now name the drafted default.
+        expect(apply.calls).toEqual([]);
+        expect(byClass('.agent-dialog-default-model-select', 'select').value).toBe('m2');
+        expect(tabsOf().map((tab) => tab[4])).toEqual(['Inherit · m2', 'Inherit · m2']);
+        expect(applyButton().title).toBe(
+            'Save this configuration. Closing the dialog saves nothing.'
+        );
+
+        applyButton().click();
+        await flush();
+
+        expect(apply.calls).toEqual([
+            {
+                agent: 'instruct',
+                models: {},
+                instructions: {},
+                add: [],
+                remove: [],
+                defaultModel: 'm2'
+            }
+        ]);
+    });
+
+    it('treats a touched unset default as a clear and an unchanged value as no draft', async () => {
+        const apply = applyOf();
+        dialog = openAgentDialog(
+            base({
+                models: {
+                    models: {},
+                    catalogue: ['m1', 'm2'],
+                    fallbackModel: 'm1',
+                    defaultModel: 'm2',
+                    editable: true
+                },
+                onApply: apply.onApply
+            })
+        );
+
+        const select = byClass('.agent-dialog-default-model-select', 'select');
+        select.value = '';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(tabsOf().map((tab) => tab[4])).toEqual(['Inherit · m1', 'Inherit · m1']);
+
+        applyButton().click();
+        await flush();
+        expect(apply.calls).toEqual([
+            {
+                agent: 'instruct',
+                models: {},
+                instructions: {},
+                add: [],
+                remove: [],
+                defaultModel: ''
+            }
+        ]);
+
+        // Re-picking the stored value is not a delta: the action dismisses instead of
+        // writing a spurious default_model.
+        const noop = applyOf();
+        dialog.close();
+        dialog = openAgentDialog(
+            base({
+                models: {
+                    models: {},
+                    catalogue: ['m1', 'm2'],
+                    fallbackModel: 'm1',
+                    defaultModel: 'm2',
+                    editable: true
+                },
+                onApply: noop.onApply
+            })
+        );
+        const same = byClass('.agent-dialog-default-model-select', 'select');
+        same.value = 'm2';
+        same.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(applyButton().title).toBe('Nothing to save · this closes the dialog.');
+        applyButton().click();
+        await flush();
+        expect(noop.calls).toEqual([]);
+        expect(dialog.isOpen).toBe(false);
+    });
+
+    it('leaves explicit overrides pinned while a top-default change moves only inherit labels', () => {
+        dialog = openAgentDialog(
+            base({
+                models: {
+                    models: { instruct: 'm3' },
+                    catalogue: ['m1', 'm2', 'm3'],
+                    fallbackModel: 'm1',
+                    defaultModel: 'm1',
+                    editable: true
+                }
+            })
+        );
+
+        const select = byClass('.agent-dialog-default-model-select', 'select');
+        select.value = 'm2';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+
+        expect(modelSelect('instruct').value).toBe('m3');
+        expect(tabsOf()).toEqual([
+            ['instruct', 'true', true, 'Instruct', 'm3'],
+            ['research', '', false, 'Researcher', 'Inherit · m2']
+        ]);
     });
 });
 
@@ -1400,11 +1573,12 @@ describe('live refresh while open', () => {
         expect(tabsOf()).toEqual([
             ['research', 'true', true, 'Researcher', 'm2'],
             ['instruct', '', false, 'Instruct', 'm1'],
-            ['reviewer', '', false, 'Reviewer', 'm1']
+            ['reviewer', '', false, 'Reviewer', 'Inherit · m1']
         ]);
-        // An untouched agent shows the server value.
+        // An untouched agent shows the server value (an explicit harness pin m1,
+        // which is no longer folded into the inherit option in harness scope).
         selectAgent('instruct');
-        expect(modelSelect().value).toBe('');
+        expect(modelSelect().value).toBe('m1');
         expect(instructionBox().value).toBe('Answer directly.');
 
         selectAgent('reviewer');

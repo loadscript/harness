@@ -47,11 +47,12 @@
 //   - removing a member is offered on every tile except the last one;
 //   - every tile carries its own model dropdown (R9/R18) placed outside the name
 //     button and the rank stepper. It is a bare select with no visible "model" label;
-//     its accessible name still carries the agent. It never says "inherit": the
-//     no-override choice is labelled with the ACTUAL model it resolves to, and the
-//     provider catalogue follows alphabetically. R2: a saved session's models are
-//     LIVE (main.ts PATCHes /sessions/:id), so the control stays enabled there even
-//     though the team is frozen; only a caller with no model data disables it.
+//     its accessible name still carries the agent. T7: option 0 is the INHERIT choice,
+//     labelled `Inherit · <resolved model>` (the harness default draft, the session
+//     binding baseline, or the settings model), and the provider catalogue follows
+//     alphabetically. R2: a saved session's models are LIVE (main.ts PATCHes
+//     /sessions/:id), so the control stays enabled there even though the team is frozen;
+//     only a caller with no model data disables it.
 //   - an active agent's tile carries `data-activity='active'` / `aria-busy` for the
 //     rotating ring (ui/activity.ts, styles.css).
 //
@@ -149,11 +150,21 @@ export type AgentModelSelect = {
     // renders without changing the caller's array.
     catalogue: readonly string[];
     // The model a member uses when it has no override: the session/global model
-    // for an editable harness, the frozen session model for a saved chat. R18: this
-    // is only ever rendered as the resolved model id (never as "inherit"). Empty
-    // means the caller does not know the effective model; the option then says so
-    // honestly instead of inventing an id.
+    // for an editable harness, the frozen session model for a saved chat. T7: this is
+    // the FALLBACK half of an inherit label — `defaultModel` (harness scope) or
+    // `inheritedModels` (session scope) win when they are known.
     fallbackModel?: string;
+    // T7 (harness scope): the harness-level `default_model` the dialog is currently
+    // DRAFTING. A member with no explicit override resolves to this value (then to
+    // `fallbackModel` when it is unset), and the inherit option is labelled with the
+    // result. The dialog replaces this on every top-control change and rebuilds the
+    // body, so all per-agent labels move immediately; the deck passes the stored value.
+    defaultModel?: string;
+    // T7 (session scope): agent id -> the server's `SessionAgentBinding.inherited_model`.
+    // This is the creation-time baseline a `model: null` patch restores (an explicit
+    // frozen `agent_models` entry, otherwise the frozen harness default, otherwise the
+    // session model). A member this map omits falls back to `defaultModel`/`fallbackModel`.
+    inheritedModels?: Readonly<Record<string, string>>;
     // False when the team is locked: the select shows the effective frozen model
     // and cannot change it. R7: the lock is not explained in this component; the
     // Sessions rail's New session is the only route to an editable team.
@@ -165,9 +176,16 @@ export type AgentModelSelect = {
     onChange?: (name: string, model: string) => void;
 };
 
+// T7: the prefix every no-override option carries. The internal value stays '' — a
+// harness save DELETES that member's key, and a session save sends `model: null` —
+// while the visible label names the concrete model the choice resolves to. The word
+// "Inherit" is now the honest description of the action, and the model id after the
+// separator is what a reader needs to decide whether the default is right.
+const INHERIT_MODEL_PREFIX = 'Inherit · ';
+
 // Shown when no effective model is known (a blank setting before the server
-// default arrives). Deliberately not "inherit": R18 requires the dropdown to name
-// a model, and when it cannot it must say so rather than imply one.
+// default arrives). The label still leads with "Inherit" (T7) so the choice is
+// identifiable; the second half says the browser cannot name a model.
 export const UNKNOWN_MODEL_LABEL = 'model not specified';
 
 const el = <K extends keyof HTMLElementTagNameMap>(
@@ -271,33 +289,32 @@ export const createAgentPresetDetail = (
     return detail;
 };
 
-// One tile's model dropdown. R18: every option label is a real model id — the
-// first option (value '') is the no-override/default choice, and it is labelled
-// with the fallback model that choice actually resolves to:
+// One tile's model dropdown. T7: the first option (value '') is the INHERIT choice
+// and is labelled `Inherit · <resolved model>`:
 //
-//   1. the fallback id (`fallbackModel`) when known, otherwise an honest
-//      "model not specified" — never "inherit"/"inherited";
+//   1. the baseline the choice really resolves to — for a saved session that is the
+//      server's `inherited_model` for THIS member, or the frozen definition's explicit
+//      override/default before that read answers; the session settings model is NOT
+//      recoverable from `SessionSnapshot.model` (the entry agent's live model), so it is
+//      only ever reflected through `inherited_model`. For a harness it is the current
+//      top-default DRAFT, falling back to the session/global model. An unknown baseline
+//      reads `Inherit · model not specified` rather than inventing an id;
 //   2. every id the provider advertises, alphabetically (ui/model-order.ts), so
-//      the same model sits in the same place on every tile;
-//   3. the member's current id when it is not in the catalogue and is not the
-//      fallback (a stale override or a frozen session's effective model), sorted
-//      into place like any other id.
+//      the same model sits in the same place on every tile. The baseline's own id is
+//      DEDUPED from the catalogue because option 0 already names it; an explicit pin
+//      at that id is re-added below when the member's stored override is that id;
+//   3. the member's current id when it is not in the catalogue (a stale override or a
+//      frozen session's effective model), sorted into place like any other id.
 //
-// Dedup rule: the fallback id is represented by option 0, so a catalogue entry
-// with that exact id is skipped. That avoids two options with the same visible
-// label; selecting option 0 is the revert-to-default action (the change payload
-// stays '' and main.ts deletes the override). A current override that EQUALS the
-// fallback is also represented by option 0, because the effective model is
-// identical and an explicit same-as-default override is not a distinct choice.
+// The internal value is always '' for inherit. For a harness the save deletes that
+// agent's `agent_models` key; for a session it sends `{ model: null }` through the
+// single-agent route, which restores the baseline. Never send the literal "inherit".
 //
 // The visible control is just the select; its accessible name carries the agent,
 // so a screen reader announces "Model for Summarizer" without adding a visible
 // MODEL label above it.
 // The select itself is exported so the compact composer control can reuse the
-// EXACT option rules instead of maintaining a second copy: option 0 is the resolved
-// default (never "inherit"), provider ids are sorted alphabetically, and a current
-// override missing from the catalogue is sorted in rather than dropped. The deck
-// wraps it in `.agent-model`; the composer control places it inside its popover.
+// EXACT option rules instead of maintaining a second copy.
 export const createAgentModelSelect = (
     name: string,
     title: string,
@@ -306,25 +323,43 @@ export const createAgentModelSelect = (
     const select = el('select', 'agent-model-select field-select');
     select.setAttribute('aria-label', `Model for ${title}`);
 
-    // The no-override option. Its value is '' (main.ts maps that to "delete the
-    // override"); its LABEL is the resolved model, which is why "inherit" can never
-    // appear in the UI.
+    // The resolved baseline for THIS member. Session scope prefers the binding's own
+    // `inherited_model` (the exact value a null patch restores), then the frozen
+    // default; harness scope prefers the top-default draft. A blank answer falls to the
+    // caller's fallback and finally to the honest unknown wording.
     const fallback = models.fallbackModel?.trim() ?? '';
-    const fallbackOption = el(
+    const inherited = models.session === true ? (models.inheritedModels?.[name]?.trim() ?? '') : '';
+    const drafted = models.session === true ? '' : (models.defaultModel?.trim() ?? '');
+    const baseline = inherited.length > 0 ? inherited : drafted.length > 0 ? drafted : fallback;
+
+    // The inherit option. Its value is '' (main.ts maps that to "delete the override"
+    // / "send model:null"); its LABEL names the concrete model it resolves to.
+    const inheritOption = el(
         'option',
         undefined,
-        fallback.length > 0 ? fallback : UNKNOWN_MODEL_LABEL
+        `${INHERIT_MODEL_PREFIX}${baseline.length > 0 ? baseline : UNKNOWN_MODEL_LABEL}`
     );
-    fallbackOption.value = '';
-    select.append(fallbackOption);
+    inheritOption.value = '';
+    select.append(inheritOption);
 
     const current = (models.models[name] ?? '').trim();
-    // catalogue entries that are not the fallback; exact equality keeps ids that
-    // differ only by case (providers can list both) as distinct choices.
-    const catalogue = models.catalogue.filter((id) => id.length > 0 && id !== fallback);
-    // Add the current override only when the catalogue omits it AND option 0 does
-    // not already label it; sorting afterwards places it naturally, not at the tail.
-    const needsCurrent = current.length > 0 && current !== fallback && !catalogue.includes(current);
+    // Session scope: the live snapshot map is EFFECTIVE, so a value equal to this member's
+    // inherited baseline is not an override and must read as the inherit option. The
+    // session routes cannot distinguish "pin the baseline" from "inherit" afterwards, so
+    // that duplicate is left to option 0. Harness scope keeps an explicit id equal to the
+    // current default as a real pin (the default can move), and it is re-added below if
+    // the catalogue's copy was filtered out.
+    const sessionBaseline = models.session === true ? baseline : '';
+    const explicit = models.session === true ? current.length > 0 && current !== sessionBaseline : current.length > 0;
+    // Catalogue entries; exact equality keeps ids that differ only by case (providers
+    // can list both) as distinct choices. The BASELINE id is represented by option 0, so
+    // the catalogue's copy is skipped: two options resolving to the same model would make
+    // the inherit label ambiguous. An explicit pin at that id is re-added by `needsCurrent`.
+    const catalogue = models.catalogue.filter(
+        (id) => id.length > 0 && id !== baseline && !(models.session === true && id === sessionBaseline)
+    );
+    // Add the current override only when the catalogue omits it.
+    const needsCurrent = explicit && !catalogue.includes(current);
     const ids = sortModelIds(needsCurrent ? [...catalogue, current] : catalogue);
 
     for (const id of ids) {
@@ -333,10 +368,10 @@ export const createAgentModelSelect = (
         select.append(option);
     }
 
-    // Choose the option that represents the EFFECTIVE model: the override when it
-    // differs from the fallback, otherwise option 0 (the default). This keeps the
-    // selected control truthful even when an explicit override equals the default.
-    select.value = current.length > 0 && current !== fallback ? current : '';
+    // Select the explicit stored override when it is a real override; otherwise the
+    // inherit option. Session scope treats an effective value equal to the binding
+    // baseline as inherit (the bulk route cannot clear it anyway).
+    select.value = explicit ? current : '';
     select.disabled = !models.editable || models.onChange === undefined;
     select.title = models.editable
         ? models.onChange === undefined
@@ -349,6 +384,63 @@ export const createAgentModelSelect = (
     select.addEventListener('change', () => {
         if (!models.editable) return;
         models.onChange?.(name, select.value);
+    });
+
+    return select;
+};
+
+// T7: the harness-scope DEFAULT MODEL control that sits above the tab strip. It edits
+// the harness-level `default_model` as a DRAFT (main.ts writes it in the same harness
+// PATCH as the agent overrides). The unset option is option 0 with value '' and the
+// label `Use session model · <id>` — clearing is a real, explicit choice; `null` is
+// what reaches the wire. Every catalogue id is listed (including the session model's
+// own id), because pinning the default is different from following the session model.
+export type AgentDefaultModelSelect = {
+    value: string;
+    catalogue: readonly string[];
+    // The session/global model the unset choice resolves to; '' means unknown.
+    fallbackModel?: string;
+    editable: boolean;
+    onChange?: (value: string) => void;
+};
+
+export const createDefaultModelSelect = (options: AgentDefaultModelSelect): HTMLSelectElement => {
+    const select = el('select', 'agent-dialog-default-model-select field-select');
+    select.setAttribute('aria-label', 'Default model');
+
+    const fallback = options.fallbackModel?.trim() ?? '';
+    const unset = el(
+        'option',
+        undefined,
+        `Use session model · ${fallback.length > 0 ? fallback : UNKNOWN_MODEL_LABEL}`
+    );
+    unset.value = '';
+    select.append(unset);
+
+    const current = options.value.trim();
+    const catalogue = options.catalogue.filter((id) => id.length > 0);
+    const needsCurrent = current.length > 0 && !catalogue.includes(current);
+    const ids = sortModelIds(needsCurrent ? [...catalogue, current] : catalogue);
+
+    for (const id of ids) {
+        const option = el('option', undefined, id);
+        option.value = id;
+        select.append(option);
+    }
+
+    // The stored default wins when it names a model; an unset definition selects the
+    // explicit "Use session model" choice rather than inventing an id.
+    select.value = current;
+    select.disabled = !options.editable || options.onChange === undefined;
+    select.title = options.editable
+        ? options.onChange === undefined
+            ? 'Default model editing is unavailable.'
+            : 'The model every agent without an explicit model inherits. Saved on this harness template for new sessions.'
+        : 'Default model cannot be changed here.';
+
+    select.addEventListener('change', () => {
+        if (!options.editable) return;
+        options.onChange?.(select.value);
     });
 
     return select;

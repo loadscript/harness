@@ -10,7 +10,7 @@
 // (../contract only re-declares it for its own helpers, so pointing at the protocol
 // keeps this file typechecking like ui/agent-dialog.test.ts does.)
 import type { AgentDescriptor } from '../../server/protocol';
-import { agentDefaultInstructionOf, agentDetailsOf, createAgentRow } from './agents';
+import { agentDefaultInstructionOf, agentDetailsOf, createAgentModelSelect, createAgentRow, createDefaultModelSelect } from './agents';
 import type { AgentRowOptions } from './agents';
 // The rank vocabulary (../types/index.ts): a tile's letter is a data fact, asserted exactly.
 import type { AgentRank } from '../../types';
@@ -399,18 +399,19 @@ describe('per-agent model dropdown', () => {
         expect(selects.map((select) => select.disabled)).toEqual([false, false]);
     });
 
-    it('labels the default with its model, dedupes it from the catalogue, and sorts an absent override', () => {
+    it('labels option 0 as inherit with its resolved model, keeps an explicit pin, and sorts an absent override', () => {
         const { element, options } = mount({
             members: ['instruct', 'summarizer'],
             models: models({ models: { instruct: 'legacy-model' } })
         });
 
         const select = element.querySelector<HTMLSelectElement>('.agent-model-select');
-        // Option 0 is the no-override default, labelled m1 (the fallback it really
-        // resolves to), so the catalogue's m1 is not repeated. No "inherit" text.
+        // Option 0 is the INHERIT choice (value ''), labelled with the model it resolves
+        // to. The catalogue's m1 is represented by option 0, so it is not repeated; an
+        // explicit m1 pin would be re-added as its own option.
         // `legacy-model` sorts into its alphabetic place, not at the tail.
         expect([...select!.options].map((option) => option.textContent)).toEqual([
-            'm1',
+            'Inherit · m1',
             'legacy-model',
             'm2'
         ]);
@@ -421,35 +422,123 @@ describe('per-agent model dropdown', () => {
         ]);
         expect(select!.value).toBe('legacy-model');
 
-        // A member without an override selects the default option and shows the
-        // actual model it uses.
+        // A member without an override selects the inherit option and names the
+        // baseline it follows.
         const fallback = element.querySelectorAll<HTMLSelectElement>('.agent-model-select')[1];
         expect(fallback.value).toBe('');
-        expect(fallback.options[0].textContent).toBe('m1');
+        expect(fallback.options[0].textContent).toBe('Inherit · m1');
 
         select!.value = 'm2';
         select!.dispatchEvent(new Event('change', { bubbles: true }));
         expect(options.models?.onChange).toHaveBeenCalledWith('instruct', 'm2');
 
-        // Reverting sends '' so main.ts deletes the override.
+        // Inheriting sends '' so main.ts deletes the override.
         fallback.value = '';
         fallback.dispatchEvent(new Event('change', { bubbles: true }));
         expect(options.models?.onChange).toHaveBeenLastCalledWith('summarizer', '');
     });
 
-    it('shows an honest label when the effective model is unknown, never "inherit"', () => {
+    it('labels the unknown inherit baseline honestly and never prints an id called "inherit"', () => {
         const { element } = mount({
             models: models({ fallbackModel: '', models: {}, catalogue: [] })
         });
 
         const select = element.querySelector<HTMLSelectElement>('.agent-model-select');
         expect([...select!.options].map((option) => option.textContent)).toEqual([
-            'model not specified'
+            'Inherit · model not specified'
         ]);
+        expect(select!.options[0].value).toBe('');
         expect(select!.value).toBe('');
-        expect(JSON.stringify([...select!.options].map((option) => option.textContent))).not.toContain(
-            'inherit'
-        );
+        // The ID space can never contain the word; the label starts with it by design.
+        expect([...select!.options].map((option) => option.value)).toEqual(['']);
+    });
+
+    it('resolves a session member against its binding inherited_model and still selects an explicit model', () => {
+        const { element } = mount({
+            members: ['instruct', 'summarizer'],
+            models: models({
+                session: true,
+                fallbackModel: 'session/model',
+                models: { instruct: 'pinned/model', summarizer: 'binding/baseline' },
+                inheritedModels: { instruct: 'frozen/default', summarizer: 'binding/baseline' }
+            })
+        });
+
+        const selects = [...element.querySelectorAll<HTMLSelectElement>('.agent-model-select')];
+        expect(selects.map((select) => select.options[0].textContent)).toEqual([
+            'Inherit · frozen/default',
+            'Inherit · binding/baseline'
+        ]);
+        // Explicit override visible; effective value equal to the baseline reads as inherit.
+        expect(selects.map((select) => select.value)).toEqual(['pinned/model', '']);
+        // The session baseline id is represented by option 0, not duplicated.
+        expect([...selects[1].options].map((option) => option.value)).toEqual(['', 'm1', 'm2']);
+    });
+
+    it('resolves a harness member against the top-default draft before the session fallback', () => {
+        const payload = models({ defaultModel: 'top/default', fallbackModel: 'session/model' });
+        const select = createAgentModelSelect('instruct', 'Instruct', payload);
+
+        // Option 0 names the current top default; an explicit override keeps its own
+        // option and selection.
+        expect([...select.options].map((option) => option.textContent)).toEqual([
+            'Inherit · top/default',
+            'm1',
+            'm2'
+        ]);
+        expect(select.value).toBe('');
+        expect(select.options[0].value).toBe('');
+
+        // A top-default change is delivered as fresh payload; the SAME roster member
+        // now reads the new baseline, which is what the dialog's rebuild does.
+        const changed = createAgentModelSelect('instruct', 'Instruct', {
+            ...payload,
+            defaultModel: 'next/default',
+            models: { instruct: 'm2' }
+        });
+        expect(changed.options[0].textContent).toBe('Inherit · next/default');
+        expect(changed.value).toBe('m2');
+    });
+
+    it('labels the harness default select and reports unset, set and unknown choices', () => {
+        const onChange = vi.fn();
+        const unset = createDefaultModelSelect({
+            value: '',
+            catalogue: ['m1', 'm2'],
+            fallbackModel: 'm1',
+            editable: true,
+            onChange
+        });
+
+        expect(unset.getAttribute('aria-label')).toBe('Default model');
+        expect([...unset.options].map((option) => option.textContent)).toEqual([
+            'Use session model · m1',
+            'm1',
+            'm2'
+        ]);
+        expect([...unset.options].map((option) => option.value)).toEqual(['', 'm1', 'm2']);
+        expect(unset.value).toBe('');
+
+        unset.value = 'm2';
+        unset.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(onChange).toHaveBeenLastCalledWith('m2');
+
+        unset.value = '';
+        unset.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(onChange).toHaveBeenLastCalledWith('');
+
+        // A stored default the catalogue no longer lists is still selectable, sorted into
+        // place; an unknown session fallback is stated honestly rather than as an empty id.
+        const stored = createDefaultModelSelect({
+            value: 'gone/model',
+            catalogue: ['m1', 'm2'],
+            fallbackModel: '',
+            editable: true,
+            onChange
+        });
+        expect([...stored.options].map((option) => option.value)).toEqual(['', 'gone/model', 'm1', 'm2']);
+        expect(stored.options[0].textContent).toBe('Use session model · model not specified');
+        expect(stored.value).toBe('gone/model');
     });
 
     it('sorts an unsorted catalogue case-insensitively and places an unknown current override in order', () => {
@@ -465,7 +554,7 @@ describe('per-agent model dropdown', () => {
 
         const select = element.querySelector<HTMLSelectElement>('.agent-model-select');
         expect([...select!.options].map((option) => option.textContent)).toEqual([
-            'm1',
+            'Inherit · m1',
             'Alpha',
             'alpha',
             'beta-2',
@@ -505,10 +594,10 @@ describe('per-agent model dropdown', () => {
         });
 
         const selects = [...element.querySelectorAll<HTMLSelectElement>('.agent-model-select')];
-        // The visible effective model is what matters: m2 is an override (its own
-        // option), m1 equals the fallback so the default option is selected and
-        // labelled m1. No option says "inherit".
-        expect(selects.map((select) => select.value)).toEqual(['m2', '']);
+        // The visible effective model is what matters: m2 and m1 are BOTH explicit
+        // overrides here (harness scope), so each is selected as its own pinned id;
+        // an agent with no entry would select option 0 and read `Inherit · m1`.
+        expect(selects.map((select) => select.value)).toEqual(['m2', 'm1']);
         expect(selects.map((select) => select.options[select.selectedIndex].textContent)).toEqual([
             'm2',
             'm1'
@@ -542,9 +631,10 @@ describe('per-agent model dropdown', () => {
 
         const select = element.querySelector<HTMLSelectElement>('.agent-model-select');
         expect(select?.disabled).toBe(true);
-        // No caller data: the honest unknown label, never an inherit claim.
+        // No caller data: option 0 still says Inherit, and its second half states
+        // honestly that no model id is known.
         expect([...select!.options].map((option) => option.textContent)).toEqual([
-            'model not specified'
+            'Inherit · model not specified'
         ]);
     });
 });

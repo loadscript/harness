@@ -413,10 +413,19 @@ export type HarnessDescriptor = {
     // renders this exact set, so it reflects runtime visibility rather than a
     // hard-coded harness list. files and the other presets stay searchable.
     coreTools?: string[];
+    // T7: THE HARNESS-WIDE DEFAULT MODEL (wire `default_model`): the model id every
+    // member WITHOUT an explicit `agentModels` entry inherits. PRESENT ONLY WHEN the
+    // definition sets one, so existing cards keep their exact shape and a blank field
+    // never becomes a stored default. Resolution is explicit override, then this value,
+    // then the session/global model (../shared/harness-api.ts `HarnessCard.default_model`).
+    // A saved conversation renders the value FROZEN into its definition; editing it here
+    // only affects future sessions, which is why the dialog's top control is harness-scope.
+    defaultModel?: string;
     // Per-agent model overrides (R9): agent id → model id. PRESENT ONLY WHEN a
     // harness actually overrides something, so existing cards keep their exact
-    // shape. A member absent from the map uses the session's model; the UI labels
-    // that no-override choice with the resolved id (R18), never "inherit".
+    // shape. A member absent from the map INHERITS (T7: the harness default, then the
+    // session's model); the UI labels that choice `Inherit · <resolved id>`, never with
+    // the literal word as an id.
     agentModels?: Record<string, string>;
     // Per-agent INSTRUCTION overrides (T3 editable configuration): agent id →
     // instruction text. PRESENT ONLY WHEN the harness actually overrides something,

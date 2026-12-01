@@ -154,6 +154,7 @@ import {
     agentDefaultInstructionOf,
     agentDetailsOf,
     createAgentModelSelect,
+    createDefaultModelSelect,
     displayTitleOf
 } from './agents';
 import type { AgentModelSelect } from './agents';
@@ -195,9 +196,14 @@ export type AgentConfigurationApply = {
     // R20: rank assignments the reader touched, agent id → letter. A member absent
     // here keeps the rank the server reports.
     ranks?: Record<string, AgentRank>;
-    // Model choices the reader touched: agent id → model id, or '' for "use the
-    // resolved default" (delete the override).
+    // Model choices the reader touched: agent id → model id, or '' for "inherit"
+    // (harness: delete the override; session: PATCH this one agent with `model:null`).
     models: Record<string, string>;
+    // T7: the harness-level DEFAULT MODEL draft, present ONLY when the reader changed
+    // it. Value '' means "unset" (main.ts sends `default_model:null`); a non-blank
+    // string is the new default. Never present for session scope, because a saved
+    // conversation renders the frozen default and cannot edit it.
+    defaultModel?: string;
     // Instruction choices the reader touched: agent id → the full text the agent
     // should run, or '' for "no stored instruction", which lets the agent fall back to
     // the default instruction its library row describes (R4: one box, cleared by hand).
@@ -338,6 +344,13 @@ type AgentDraft = {
 // (tab click/arrow, add picker, rank/entry/membership, apply) can rebuild in place.
 type DialogState = {
     drafts: Map<string, AgentDraft>;
+    // T7: the harness-level DEFAULT MODEL draft. ABSENT means untouched (follow
+    // `options.models.defaultModel` on every paint); PRESENT means the reader chose
+    // this value, and '' is the explicit "Use session model" clear that becomes
+    // `default_model:null` on the wire. Lives beside the per-agent drafts because it
+    // participates in the same pending/no-op calculation and is discarded on a
+    // successful save or a dismissal.
+    defaultModel?: string;
     selected: string;
     // R20: the agent armed as the next ENTRY agent by `Set as entry`. Cleared when
     // that agent leaves the roster, when the change is re-armed onto another agent, on
@@ -680,6 +693,26 @@ const rankDeltasOf = (
     return ranks;
 };
 
+// T7: the harness-level default model this dialog SHOWS. The reader's draft wins
+// while it exists; otherwise the stored value main.ts delivered through `options`.
+// The control and every per-agent inherit label read this ONE function, so a top
+// change cannot move one label without the others (the body is rebuilt on change).
+const shownDefaultModelOf = (options: AgentDialogOptions, state: DialogState): string =>
+    state.defaultModel ?? options.models.defaultModel ?? '';
+
+// Is the top default a REAL change? An untouched field never is (the draft key is
+// absent), and re-picking the stored value is not either. A stored default cleared by
+// hand differs from it and must reach the save, including the last remaining default.
+const defaultModelChangedOf = (options: AgentDialogOptions, state: DialogState): boolean =>
+    state.defaultModel !== undefined &&
+    state.defaultModel.trim() !== (options.models.defaultModel ?? '').trim();
+
+// The delta the apply carries: absent when untouched OR equal to the stored value,
+// otherwise the draft verbatim (with '' meaning clear). Session scope never produces
+// one — its frozen default is not editable and the control is not rendered.
+const defaultModelDeltaOf = (options: AgentDialogOptions, state: DialogState): string | undefined =>
+    defaultModelChangedOf(options, state) ? (state.defaultModel ?? '') : undefined;
+
 // Is there anything worth sending? Computed from the DELTA the action would actually
 // produce (plus an armed entry change and any rank assignment), so the action's
 // tooltip can never promise a save the press would not make: a cancelled add or a
@@ -688,6 +721,7 @@ const rankDeltasOf = (
 const changesPending = (options: AgentDialogOptions, state: DialogState): boolean => {
     if (entryTargetOf(options, state) !== undefined) return true;
     if (Object.keys(rankDeltasOf(options, state)).length > 0) return true;
+    if (defaultModelDeltaOf(options, state) !== undefined) return true;
 
     const changes = changesOf(options, state);
 
@@ -752,6 +786,12 @@ const changesOf = (options: AgentDialogOptions, state: DialogState): AgentConfig
     // save never restates ranks the reader never touched.
     const ranks = rankDeltasOf(options, state);
     if (Object.keys(ranks).length > 0) changes.ranks = ranks;
+
+    // T7: the top-default draft is a DELTA like every agent edit. Only a real change
+    // (including a clear) reaches main.ts, so an untouched field can never send a
+    // spurious `default_model` and overwrite a value this browser never read.
+    const defaultModel = defaultModelDeltaOf(options, state);
+    if (defaultModel !== undefined) changes.defaultModel = defaultModel;
 
     // Same rule for the preset lists: the key exists ONLY when at least one rostered agent
     // has a touched list. An untouched agent keeps what the server has, an agent whose list
@@ -1608,6 +1648,37 @@ const buildContent = (options: AgentDialogOptions, state: DialogState): HTMLElem
     // --- the team tabs (the only listing) ----------------------------------
     const chooser = el('section', 'agent-dialog-section agent-dialog-chooser');
 
+    // T7: THE HARNESS DEFAULT MODEL. Harness scope only: a saved conversation's
+    // default is frozen with its definition, so there is no write that could move it
+    // (a session override is clearing one agent, never the template's baseline). The
+    // control sits ABOVE the tab strip because it governs every inherited member; its
+    // draft is read by every per-agent select below, and a change rebuilds the body so
+    // all `Inherit · <model>` labels move at once.
+    if (!isSessionScope(options)) {
+        const defaultRow = el('label', 'agent-dialog-default-model');
+        defaultRow.append(el('span', 'agent-dialog-label', 'Default model'));
+        defaultRow.append(
+            createDefaultModelSelect({
+                value: shownDefaultModelOf(options, state),
+                catalogue: options.models.catalogue,
+                ...(options.models.fallbackModel === undefined
+                    ? {}
+                    : { fallbackModel: options.models.fallbackModel }),
+                editable: options.editable && options.models.editable,
+                onChange: (choice: string) => {
+                    state.defaultModel = choice;
+                    state.result = undefined;
+                    // A full rebuild, not an in-place label swap: every tab's inherit
+                    // option and the top select itself must agree, and drafts (including
+                    // instruction text) live in `state`, so nothing the reader typed is
+                    // lost. The focus key puts the caret back on this select.
+                    state.paint('default-model');
+                }
+            })
+        );
+        chooser.append(defaultRow);
+    }
+
     const tabs = el('div', 'agent-dialog-tabs');
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', 'Agent team');
@@ -1686,6 +1757,11 @@ const buildContent = (options: AgentDialogOptions, state: DialogState): HTMLElem
         modelCell.append(
             createAgentModelSelect(member, title, {
                 ...options.models,
+                // T7: the CURRENT top-default draft wins for every tab, so choosing a
+                // harness default updates every `Inherit · <model>` label on this same
+                // paint. Session scope ignores it when a binding baseline is known
+                // (`inheritedModels` wins inside the select).
+                defaultModel: shownDefaultModelOf(options, state),
                 models: {
                     ...options.models.models,
                     ...(memberDraft.model === undefined ? {} : { [member]: memberDraft.model })
@@ -1971,6 +2047,9 @@ const submit = async (options: AgentDialogOptions, state: DialogState): Promise<
             state.drafts.clear();
             state.entry = undefined;
             state.adding = false;
+            // T7: the top default was written too (or was untouched); either way the
+            // confirmed baseline arrives through `update()`, so the draft must go.
+            state.defaultModel = undefined;
             state.result = { applied: true, message: result.message ?? 'Saved.' };
         } else {
             // Refused or dropped: keep EVERY draft, stay open, and say why.
@@ -2006,6 +2085,10 @@ const focusKeyOf = (root: HTMLElement): string | undefined => {
     // tab, and a rebuild must not hand their focus back to the whole badge.
     const rank = active.closest<HTMLElement>('.agent-dialog-agent-rank');
     if (rank !== null) return `rank:${rank.dataset.agent ?? ''}`;
+
+    // T7: the harness default select. A top change rebuilds the whole body, so this
+    // key is what keeps focus on the control the reader just used.
+    if (active.closest<HTMLElement>('.agent-dialog-default-model-select') !== null) return 'default-model';
 
     const model = active.closest<HTMLSelectElement>('.agent-model-select');
     if (model !== null) return `model:${model.getAttribute('aria-label') ?? ''}`;
@@ -2110,9 +2193,10 @@ const prefixTargetOf = (root: HTMLElement, rest: string): HTMLElement | null => 
 // can never drop focus onto <body> while the dialog is open — the case that happens
 // after a save or a removal, when the control that held focus may be gone.
 const targetOf = (root: HTMLElement, key: string): HTMLElement | null => {
-    if (key === 'add' || key === 'add-first') {
-        return root.querySelector<HTMLElement>('.agent-dialog-add');
-    }
+    if (key === 'add') return root.querySelector<HTMLElement>('.agent-dialog-add');
+    if (key === 'add-first') return root.querySelector<HTMLElement>('.agent-dialog-add');
+    // T7: the harness default select, restored after the top-change rebuild.
+    if (key === 'default-model') return root.querySelector<HTMLElement>('.agent-dialog-default-model-select');
 
     // R7: the custom-name field, so a live refresh while the picker is open keeps the
     // reader in the box they are typing in.

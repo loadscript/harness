@@ -1406,6 +1406,9 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
         );
         const added = overlay.added.find((entry) => entry.name === name);
         const frozenModels = (definition.agentModels ?? definition.agent_models ?? {}) as Record<string, string>;
+        // T7: the frozen harness default sits between a creation-time per-agent override and
+        // the session setting, exactly as the server's roster row resolves `inherited_model`.
+        const frozenDefault = String(definition.default_model ?? definition.defaultModel ?? '');
         const liveModels = (host.agentModels ?? {}) as Record<string, string>;
         const sessionModel = String(host.model ?? '');
         const override = overlay.instructions[name];
@@ -1426,9 +1429,10 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
             origin: added !== undefined ? 'session' : 'definition',
             // The live brain's model first (this conversation's choice), then the creation
             // baseline, then the session settings model (`inherited_model`, the field that exists
-            // to state that difference).
-            model: overlay.models[name] ?? liveModels[name] ?? frozenModels[name] ?? sessionModel,
-            inherited_model: frozenModels[name] ?? sessionModel,
+            // to state that difference). T7: the baseline is the frozen per-agent override, then
+            // the frozen harness-wide default, then the session model.
+            model: overlay.models[name] ?? liveModels[name] ?? frozenModels[name] ?? (frozenDefault.length > 0 ? frozenDefault : sessionModel),
+            inherited_model: frozenModels[name] ?? (frozenDefault.length > 0 ? frozenDefault : sessionModel),
             // Provenance, in the server's order: an invented name has no profile to inherit from,
             // so its text can only have come from this conversation
             // (src/server/api-reads.ts:973-980).
@@ -1909,6 +1913,10 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
             definition: Record<string, unknown>
         ): Promise<Record<string, unknown>> => {
             const models = definition.agent_models ?? definition.agentModels;
+        // T7: the harness-wide default model, in either spelling. It is emitted only when
+        // set — the contract stores "no default" as an absent field, so an absent fixture
+        // value must stay absent rather than become `''`.
+        const defaultModel = definition.default_model ?? definition.defaultModel;
             // T4: the per-agent identity colours, in either spelling (a fixture writes camelCase,
             // the contract reads snake_case).
             const colors = definition.agent_colors ?? definition.agentColors;
@@ -1934,6 +1942,9 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
                 definition_revision: definition.definition_revision ?? definition.definitionRevision ?? 1,
                 ...(coreTools === undefined ? {} : { core_tools: coreTools }),
                 ...(models === undefined || typeof models !== 'object' ? {} : { agent_models: models }),
+                ...(typeof defaultModel !== 'string' || defaultModel.trim().length === 0
+                    ? {}
+                    : { default_model: defaultModel.trim() }),
                 ...(colors === undefined || typeof colors !== 'object' ? {} : { agent_colors: colors }),
                 // U6: absent stays absent (capability off); a stated map, even `{}`, is published in
                 // the contract's spelling with fresh arrays, so the client edits a copy.
@@ -1981,6 +1992,10 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
                 if (legacy.agent_models !== undefined) legacy.agentModels = legacy.agent_models;
                 if (legacy.agent_instructions !== undefined) legacy.agentInstructions = legacy.agent_instructions;
                 if (legacy.agent_colors !== undefined) legacy.agentColors = legacy.agent_colors;
+                // T7: the scalar default, same two-directional translation. The fixture
+                // asserts `defaultModel` (camelCase); the answer echoes it in the contract's
+                // `default_model` spelling through `harnessDefinitionResourceOf`.
+                if (legacy.default_model !== undefined) legacy.defaultModel = legacy.default_model;
                 // U6: the third whole-map field, same two-directional translation. A shell fixture
                 // asserts the body in ITS OWN camelCase spelling, and the answer it composes from
                 // that body has to carry the map back for `descriptorOf` to see it — which is how a
@@ -1989,6 +2004,7 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
                 delete legacy.agent_models;
                 delete legacy.agent_instructions;
                 delete legacy.agent_colors;
+                delete legacy.default_model;
                 delete legacy.agent_prefixes;
 
                 const rawInit = context?.init ?? { method: 'PATCH' };

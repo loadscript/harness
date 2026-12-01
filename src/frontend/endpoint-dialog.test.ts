@@ -1756,9 +1756,10 @@ const optionsOf = (select: HTMLSelectElement): [string | null, string, boolean][
 
 // The catalogue the APP publishes, read where it is actually consumed: the per-agent model
 // dropdown inside the agent dialog (./main.ts:6800 → ui/agents.ts `createAgentModelSelect`).
-// Option 0 is the no-override choice labelled with the effective default (here the bootstrap
-// default `m1`), so a published `['m1','m2']` is exactly `['', 'm2']` — and a catalogue that a
-// preview leaked into the app would name the preview's ids instead.
+// Option 0 is the T7 inherit choice, labelled `Inherit · <effective default>` (here the
+// bootstrap default `m1`), so a published `['m1','m2']` is exactly `['', 'm2']` — the
+// catalogue's m1 is represented by option 0 — and a preview leaked into the app would
+// name the preview's ids instead.
 const publishedCatalogue = (): string[] => {
     byClass('.agent-control-button', 'button').click();
     const values = [...document.querySelectorAll<HTMLSelectElement>('.agent-model-select')].map(
@@ -2058,8 +2059,8 @@ it('publishes the applied endpoint into every per-agent model dropdown', async (
 
     // What the layer was showing answered for exactly the pair that has just been committed, so
     // `Apply` moves the APP-WIDE catalogue onto it: the per-agent dropdowns now offer the applied
-    // endpoint's ids. Option 0 is still the no-override choice labelled with the effective default
-    // (`m1`), which is why the first value stays empty.
+    // endpoint's ids. Option 0 is still the T7 inherit choice labelled with the effective
+    // default (`m1`), which is why the first value stays empty.
     expect(document.querySelector('.dialog')).toBeNull();
     expect(localStorage.getItem(SETTINGS_KEY)).toBe(storedSettings('http://applied/v1', '', 'm1'));
     expect(publishedCatalogue()).toEqual(['', 'p1', 'p2']);

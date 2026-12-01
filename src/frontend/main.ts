@@ -5999,8 +5999,9 @@ type Instance = {
     // poll / a session-model PATCH. A harness without a session reads its override
     // map from the descriptor instead.
     sessionModels?: Record<string, string>;
-    // The session's settings model: the effective fallback for the no-override
-    // choice and the tile label a saved chat shows (R18 never renders "inherit").
+    // The session's settings model: the fallback an inherit choice resolves to when
+    // neither the harness default nor a binding baseline is known. The select always
+    // paints it as a CONCRETE id inside the `Inherit · <model>` label.
     sessionModel?: string;
     // T11: the harness's per-agent INSTRUCTION overrides, read on the ONE explicit action
     // that needs them (opening the configuration dialog). A `/views` document OMITS
@@ -6015,6 +6016,22 @@ type Instance = {
     // override for a harness that has one. Same rule as `harnessInstructions`: undefined
     // means never read, and a failed read keeps the document-derived map.
     harnessModels?: Record<string, string>;
+    // T7: the harness-level DEFAULT MODEL (`default_model`), read on the same explicit
+    // action as the maps above. TRI-STATE, unlike the maps: `undefined` = never read (the
+    // document-derived `descriptor.defaultModel` still answers), `null` = read and the
+    // definition sets none, string = the stored default. The distinction is load-bearing:
+    // folding "not read" into "no default" would let an untouched dialog send a spurious
+    // `default_model:null` clear, and a failed read must leave the last answer alone. The
+    // identified definition read is the only publisher besides a PATCH's own echo.
+    harnessDefault?: string | null;
+    // T7: a saved conversation's per-agent `SessionAgentBinding.inherited_model` values,
+    // read from the roster (`GET /sessions/{id}/agents`) and from each `model:null` PATCH
+    // answer. This is the model an "Inherit" choice resolves to for THAT member — the
+    // creation-time baseline, which may be an explicit frozen `agent_models` entry or the
+    // frozen harness default, not merely the session settings model. Undefined = the
+    // browser has not been told; the view then falls back to the frozen default and the
+    // session model (the pre-T7 rule).
+    sessionInheritedModels?: Record<string, string>;
     // T4/R2: the harness's per-agent identity COLOR map, read on the same explicit action
     // (opening the configuration dialog, where `GET /harnesses/:name` is the only publisher
     // of `agent_colors`). A definition CARD never states it, and a COMPILED view states it
@@ -6819,6 +6836,12 @@ const replaceDescriptor = (updated: HarnessDescriptor): void => {
         const statedPrefixes = statedPrefixesOf(updated);
 
         if (statedPrefixes !== undefined) existing.harnessPrefixes = statedPrefixes;
+
+        // T7: the authoritative descriptor is also the authoritative DEFAULT MODEL. The
+        // field is optional ("no default" is emitted as absent), so the cache records
+        // `null` rather than leaving a stale value: a PATCH answer that omitted the field
+        // after an explicit clear must clear it here too.
+        existing.harnessDefault = updated.defaultModel ?? null;
     }
 };
 
@@ -7707,6 +7730,71 @@ const storedModelsOf = (display: HarnessDescriptor, instance: Instance): Record<
     ...agentModelsOf(display)
 });
 
+// T7: the harness-wide DEFAULT MODEL this browser believes is stored, with the same
+// precedence rule as the maps above but a tri-state cache: a successful identified read
+// (or a PATCH echo) wins, `null` meaning "the definition sets none", while `undefined`
+// (never read) lets the document's own `defaultModel` answer. A blank/whitespace cache
+// is normalized to "no default" because the contract never stores an empty default.
+const storedDefaultModelOf = (display: HarnessDescriptor, instance: Instance): string => {
+    const stated = instance.harnessDefault === undefined ? display.defaultModel : instance.harnessDefault;
+
+    return typeof stated === 'string' ? stated.trim() : '';
+};
+
+// T7/T14: the KNOWN inherited baseline for one saved-conversation member, or
+// `undefined` when this browser was not told one. The server's per-binding
+// `inherited_model` is the only value that also accounts for the session's own
+// settings model, so it wins; before that answer (or without the roster route) the
+// frozen definition is the only persisted baseline available: its per-agent override,
+// then its harness-wide default. `SessionSnapshot.model` is deliberately NOT used as a
+// fallback — the contract defines it as the ENTRY agent's LIVE model, so treating it as
+// "the session settings model" mislabels every other member and can invert an
+// override/inherit classification (the T14 m1/m2 probe).
+const sessionInheritedModelOf = (
+    display: HarnessDescriptor,
+    instance: Instance,
+    name: string
+): string | undefined => {
+    const binding = instance.sessionInheritedModels?.[name]?.trim() ?? '';
+    if (binding.length > 0) return binding;
+
+    const frozenOverride = agentModelsOf(display)[name]?.trim() ?? '';
+    if (frozenOverride.length > 0) return frozenOverride;
+
+    const frozenDefault = display.defaultModel?.trim() ?? '';
+    if (frozenDefault.length > 0) return frozenDefault;
+
+    // The session settings model is not exposed on this contract's snapshot/view, and
+    // `instance.sessionModel` is the entry agent's live model. Unknown is the honest
+    // answer; callers label it `Inherit · model not specified` and never mutate it.
+    return undefined;
+};
+
+// T7/T14: the session's KNOWN override map, derived from the live effective map the
+// snapshot publishes. `SessionSnapshot.agentModels` states every brain's current model,
+// so a value equal to that member's inherited baseline is NOT an override: keeping it in
+// the map would re-pin the agent on the next bulk PATCH and make Inherit impossible to
+// keep. Until a baseline is KNOWN for a member (roster, frozen override, frozen default),
+// the entry is NOT classified as explicit at all — the old code kept it, which is what
+// turned an untouched inheriting member into a pin. Unknown state is displayed as
+// `Inherit · model not specified`, and save never writes it unless the reader touches it.
+const sessionOverrideModelsOf = (
+    display: HarnessDescriptor,
+    instance: Instance
+): Record<string, string> => {
+    const live = instance.sessionModels ?? {};
+    const overrides: Record<string, string> = {};
+
+    for (const [name, model] of Object.entries(live)) {
+        const baseline = sessionInheritedModelOf(display, instance, name);
+        if (baseline === undefined) continue;
+
+        if (model.trim() !== baseline) overrides[name] = model;
+    }
+
+    return overrides;
+};
+
 // T4/R2: the per-agent identity COLOR map this browser believes is configured, with the
 // same precedence as the two above: whatever the DOCUMENT states wins per key (a frozen
 // definition that carries its own map, or an unredacted server), and the copy read on the
@@ -7776,6 +7864,15 @@ type AgentView = {
     editable: boolean;
     // Per-member EFFECTIVE model (override or session/global fallback).
     models: Record<string, string>;
+    // T7: the harness-level default model this view renders. Harness scope: the stored
+    // `default_model` ('' when unset). Session scope: the FROZEN default, shown only as
+    // reference — the top control is not editable because the create-time copy is fixed.
+    defaultModel: string;
+    // T7: a saved conversation's per-member inherited baseline (server
+    // `inherited_model`, else frozen default, else session model), used by every
+    // "Inherit · <model>" label. Empty for harness scope, where the top-default draft
+    // and `fallback` answer instead.
+    inheritedModels: Record<string, string>;
     // The stored per-agent INSTRUCTION overrides (T3). Effective text = this map
     // first, else the trusted catalogue instruction (main.ts pairs it with
     // `agentLibrary`, exactly the way the dialog's textarea is seeded).
@@ -7829,8 +7926,10 @@ type AgentView = {
     // "a session that has not started anything".
     fresh: boolean;
     threadAgents: string[];
-    // The model a no-override choice resolves to (rendered as an id, never
-    // "inherit"); '' means "not known", which the select states honestly.
+    // The harness-template session/global fallback for an inherit label; always '' in
+    // session scope, where the settings model is not on the wire and per-member
+    // `inherited_model`/frozen values answer instead. '' means unknown, rendered
+    // `Inherit · model not specified`.
     fallback: string;
     // The real reason team editing is locked. Omitted when it is allowed.
     hint?: string;
@@ -7862,17 +7961,15 @@ const agentViewOf = (instance: Instance): AgentView => {
 
     // Effective model per member.
     //
-    // Saved session (locked): `SessionSnapshot.agentModels` is the session's LIVE
-    // effective map (R2) — the server replaces it on PATCH and the next model
-    // request reads it, so displaying it is the truth even while the frozen
-    // `harnessDefinition` (team + creation-time overrides) stays historical. A
-    // legacy snapshot without the map falls back to the frozen descriptor's
-    // overrides and finally to the session model.
+    // Saved session (locked): `instance.sessionModels` is the session's LIVE override map
+    // (R2) — the server merges it on PATCH and the next model request reads it. A member
+    // ABSENT from it is INHERITING, not running an unknown model (T7): its inherit option
+    // is labelled from the binding's `inherited_model` below. The frozen definition's
+    // explicit overrides are the legacy fallback when the live map has not been read.
     //
-    // Harness without a session: only overrides are relevant; a member without one
-    // uses the settings model (or the server's fallback when the field is blank),
-    // which is passed as `fallbackModel` and rendered as that model id — never
-    // "inherit".
+    // Harness without a session: only explicit overrides are relevant. A member without
+    // one inherits the T7 harness default, then the settings model; both are rendered by
+    // the select's inherit label, never as an `models` entry (an entry means "pinned").
     const overrides = agentModelsOf(display);
     // T32: the definition the dialog's open read produced is merged in, but only for a
     // harness WITHOUT a session. A saved conversation keeps its historical precedence —
@@ -7880,13 +7977,30 @@ const agentViewOf = (instance: Instance): AgentView => {
     // — because a live harness override written after the conversation started is not a
     // model that conversation runs.
     const harnessOverrides = storedModelsOf(display, instance);
+    // T7: a session's snapshot map is EFFECTIVE, so the pinned choices are its real
+    // overrides only — an entry equal to the member's inherited baseline belongs to the
+    // inherit option, not to `models`. A legacy snapshot with no live map falls back to
+    // the frozen definition's override map, which is the only map it has.
+    const sessionOverrides = sessionOverrideModelsOf(display, instance);
     const models: Record<string, string> = {};
     for (const name of members) {
         const model = locked
-            ? (instance.sessionModels?.[name] ?? overrides[name] ?? instance.sessionModel)
+            ? (instance.sessionModels === undefined ? overrides[name] : sessionOverrides[name])
             : harnessOverrides[name];
         if (model !== undefined && model.length > 0) models[name] = model;
     }
+
+    // T7: the two baselines every inherit label reads. Session scope resolves each
+    // member's binding baseline; harness scope carries the stored default, which the
+    // dialog replaces with its live draft while the top control is being edited.
+    const inheritedModels: Record<string, string> = {};
+    if (locked) {
+        for (const name of members) {
+            const inherited = sessionInheritedModelOf(display, instance, name);
+            if (inherited !== undefined) inheritedModels[name] = inherited;
+        }
+    }
+    const defaultModel = locked ? (display.defaultModel?.trim() ?? '') : storedDefaultModelOf(display, instance);
 
     // Per-agent INSTRUCTION text (T3, R4/T7b). ONE box, and THIS map is what seeds it: a
     // member absent from it falls back to the default prompt the catalogue composes (./ui/
@@ -7919,33 +8033,15 @@ const agentViewOf = (instance: Instance): AgentView => {
     const statedPrefixes = storedPrefixesOf(display, instance);
     const prefixes = statedPrefixes === undefined ? undefined : prefixesForMembers(statedPrefixes, members);
 
-    // The actual model the no-override choice resolves to. For a new session it
-    // is the typed model, else the server default (what mergeSettings applies to a
-    // blank request).
-    //
-    // For a saved chat, `snapshot.model` is the ENTRY agent's effective model, which is
-    // not necessarily the session settings model when that agent has an override.
-    // Use a member that has no frozen override instead: its effective model is the
-    // session model. If every member is overridden (or an older snapshot has no
-    // effective map), the fallback is unknown and the option says so rather than
-    // labelling another agent's override as the default.
-    const frozenOverrides = agentModelsOf(display);
-    const hasFrozenOverrides = Object.keys(frozenOverrides).length > 0;
-    const fallback = locked
-        ? (members
-              .filter((name) => frozenOverrides[name] === undefined)
-              // The live effective map is authoritative. A legacy snapshot
-              // without it can only name the session model when nothing was
-              // overridden (otherwise `snapshot.model` may be the entry agent's
-              // override, not the settings model).
-              .map(
-                  (name) =>
-                      instance.sessionModels?.[name] ??
-                      (hasFrozenOverrides ? undefined : instance.sessionModel)
-              )
-              .find((model): model is string => typeof model === 'string' && model.trim().length > 0) ??
-          '')
-        : defaultSessionModel();
+    // The fallback an inherit label may use before per-member data answers. A harness
+    // template can name its session/global model (`defaultSessionModel`). A saved
+    // conversation CANNOT: the only model on its snapshot is `SessionSnapshot.model`,
+    // which the contract defines as the ENTRY agent's LIVE model — not the session
+    // settings model every inheriting member uses. Labelling that as the session default
+    // is exactly what inverted the m1/m2 probe, so session scope leaves this empty until
+    // `SessionAgentBinding.inherited_model` (or a frozen definition value) answers for the
+    // member. Empty means unknown, and the select then states `Inherit · model not specified`.
+    const fallback = locked ? '' : defaultSessionModel();
 
     // The hint names the ACTUAL cause instead of claiming "locked" for a busy run.
     // T7b (R5): the sentence states the SCOPE a save writes, and only names a lock when
@@ -7973,6 +8069,8 @@ const agentViewOf = (instance: Instance): AgentView => {
         locked,
         editable,
         models,
+        defaultModel,
+        inheritedModels,
         instructions,
         colors,
         // U6: `undefined` (never told what any member seeds) or the member-ordered band map. The
@@ -8050,6 +8148,15 @@ const agentModelSelectOf = (view: AgentView) => ({
     models: view.models,
     catalogue: modelIds,
     ...(view.fallback.length > 0 ? { fallbackModel: view.fallback } : {}),
+    // T7: harness scope resolves an inherit label against the stored top default, and
+    // session scope against each member's server baseline. The dialog swaps
+    // `defaultModel` for its live draft on every paint, so this is the stored truth the
+    // deck outside the dialog shows.
+    ...(view.scope === 'session'
+        ? { inheritedModels: view.inheritedModels }
+        : view.defaultModel.length > 0
+          ? { defaultModel: view.defaultModel }
+          : {}),
     // R2: models are NOT part of the frozen team. A saved session edits its live map
     // through PATCH /sessions/:id, and an in-flight run keeps streaming while the
     // next request picks the new id up. The single-flight guard lives in
@@ -8180,12 +8287,13 @@ const clearAgentSelection = (instance: Instance): void => {
 // The EFFECTIVE model id one member runs in THIS conversation — the same resolution the
 // configuration dialog's model selects print (`agentViewOf`'s model loop), so the
 // composer's routing line can never name a model the dialog disagrees with:
-//   - a saved conversation: its own live map (`instance.sessionModels`, the value the
-//     server replaces on PATCH and the next model request reads), then the overrides it
-//     was created with (the frozen definition), then the session's own settings model;
-//   - a harness template: the stored per-agent override, else the model a new session
-//     would fall back to (`defaultSessionModel` — the typed settings model, else the
-//     server's advertised default).
+//   - a saved conversation: its own live override map (`instance.sessionModels`), then
+//     the overrides it was created with (the frozen definition), then its per-binding
+//     inherited baseline (T7: server `inherited_model`, frozen harness default, session
+//     settings model);
+//   - a harness template: the stored per-agent override, then the T7 harness default,
+//     then the model a new session would fall back to (`defaultSessionModel` — the typed
+//     settings model, else the server's advertised default).
 //
 // `''` means "this browser cannot say", which is what keeps the routing line honest: the
 // label then states no model instead of inventing an id.
@@ -8193,9 +8301,22 @@ const agentModelOf = (instance: Instance, agent: string): string => {
     if (agent.length === 0) return '';
 
     const display = instance.frozen ?? instance.descriptor;
+    // T7: the harness default is part of "what this agent actually runs" now. Every
+    // branch yields a CONCRETE id (or ''), never the word "inherit", so the composer's
+    // routing line and the model selects still name the model the next request runs.
+    const harnessDefault = storedDefaultModelOf(display, instance);
     const model = instance.sessionId === undefined
-        ? (storedModelsOf(display, instance)[agent] ?? defaultSessionModel())
-        : (instance.sessionModels?.[agent] ?? agentModelsOf(display)[agent] ?? instance.sessionModel);
+        ? (storedModelsOf(display, instance)[agent] ??
+          (harnessDefault.length > 0 ? harnessDefault : defaultSessionModel()))
+        : (instance.sessionModels?.[agent] ??
+          agentModelsOf(display)[agent] ??
+          sessionInheritedModelOf(display, instance, agent) ??
+          // DISPLAY ONLY, and only when the effective map is absent: `SessionSnapshot.model`
+          // is the ENTRY agent's live model, so this cannot be used as an inherit BASELINE
+          // (see `sessionInheritedModelOf`). It remains the composer's last concrete id for
+          // a legacy snapshot, exactly as before T14, so the routing label does not lose a
+          // model it already had.
+          instance.sessionModel);
 
     return typeof model === 'string' ? model.trim() : '';
 };
@@ -8401,6 +8522,11 @@ const agentDialogSignatureOf = (view: AgentView): string =>
         ranks: view.ranks,
         editable: view.editable,
         models: view.models,
+        // T7: the default model and a saved conversation's per-binding inherited
+        // baselines are painted by every inherit label, so a late read that reveals
+        // either has to move the signature or the open dialog would keep the old text.
+        defaultModel: view.defaultModel,
+        inheritedModels: view.inheritedModels,
         instructions: view.instructions,
         // T4: an explicit colour is part of what the dialog PAINTS (every roster badge and
         // every `[+]` option carries the identity tone), so a colour-only answer has to move
@@ -8492,6 +8618,12 @@ const loadHarnessConfiguration = (instance: Instance): void => {
             const definition = descriptorOf(fetched);
             const models = agentModelsOf(definition);
 
+            // T7: the harness-wide default model this definition stores, `null` when the
+            // read states none. The identified read is authoritative for this scalar, so it
+            // replaces the tri-state cache on every successful answer — that is how a
+            // default cleared by another client stops being painted here.
+            const defaultModel = definition.defaultModel ?? null;
+
             // T4/R2: the identity colours THIS definition configures. The identified read is
             // the only publisher of `agent_colors` (a card omits it), so for a harness with no
             // conversation on screen this is the first moment the shell knows the explicit
@@ -8545,12 +8677,16 @@ const loadHarnessConfiguration = (instance: Instance): void => {
             const colorsMoved = !sameStringMap(instance.harnessColors, colors);
             const prefixesMoved =
                 prefixes !== undefined && !samePrefixMap(instance.harnessPrefixes, prefixes);
+            // T7: `undefined` (never read) differs from `null` (read, none set), because the
+            // first read has to record the authoritative scalar and repaint the inherit labels.
+            const defaultMoved = instance.harnessDefault !== defaultModel;
 
-            if (!modelsMoved && !instructionsMoved && !colorsMoved && !prefixesMoved) return;
+            if (!modelsMoved && !instructionsMoved && !colorsMoved && !prefixesMoved && !defaultMoved) return;
 
             instance.harnessModels = models;
             instance.harnessInstructions = stored;
             instance.harnessColors = colors;
+            instance.harnessDefault = defaultModel;
             if (prefixes !== undefined) instance.harnessPrefixes = prefixes;
             if (current !== instance) return;
 
@@ -8684,6 +8820,17 @@ const loadSessionConfiguration = async (instance: Instance, sessionId: string): 
     );
 
     const stored = Object.fromEntries(entries.filter((entry): entry is [string, string] => entry !== undefined));
+    // T7: every roster row states `inherited_model` — the creation-time baseline a
+    // `model:null` patch restores. Record it for the inherit labels; a row that omits it
+    // (an older server) is skipped rather than guessed, and the view keeps its frozen
+    // default/session-model fallback.
+    const inheritedAnswered = list.agents.filter(
+        (binding) =>
+            typeof binding.inherited_model === 'string' && binding.inherited_model.trim().length > 0
+    );
+    const inheritedModels = Object.fromEntries(
+        inheritedAnswered.map((binding) => [binding.agent_id, binding.inherited_model.trim()])
+    );
     // Only members the band read ANSWERED are in here; `bands.length > 0 && answered === 0` is the
     // "this build has no prefix route" signal, and it is answered by NOT recording the map at all.
     const answered = bands.filter((entry): entry is [string, HarnessPrefixTurn[]] => entry !== undefined);
@@ -8695,11 +8842,19 @@ const loadSessionConfiguration = async (instance: Instance, sessionId: string): 
     // successful band read always records (that is the capability turning on), while a later
     // identical read stays a no-op.
     const bandsRecorded = answered.length > 0 && !samePrefixMap(instance.sessionPrefixes, prefixes);
+    // T7: `undefined` (never read) differs from a known map, so the first roster read records
+    // the baselines and repaints every inherit label exactly once.
+    // T7: the inherited baselines are painted by the dialog's inherit labels; its
+    // refresh below is signature-guarded, so the first roster read updates the open
+    // dialog without rebuilding the composer chip mid-gesture.
+    const inheritedRecorded =
+        inheritedAnswered.length > 0 && !sameStringMap(instance.sessionInheritedModels, inheritedModels);
 
-    if (!instructionsMoved && !bandsRecorded) return;
+    if (!instructionsMoved && !bandsRecorded && !inheritedRecorded) return;
 
     if (instructionsMoved) instance.harnessInstructions = stored;
     if (bandsRecorded) instance.sessionPrefixes = prefixes;
+    if (inheritedRecorded) instance.sessionInheritedModels = inheritedModels;
 
     if (current !== instance) return;
 
@@ -9154,6 +9309,15 @@ const applyAgentConfiguration = async (
 
     const nextPrefixes = view.prefixes === undefined ? undefined : prefixesForMembers(prefixes, nextMembers);
 
+    // T7: the top-default draft is a delta, not a restatement. `undefined` means the
+    // reader never touched the control (omit `default_model` and the server keeps its
+    // value); `''` is a TOUCHED CLEAR and becomes `default_model:null`; anything else is
+    // the new default. Comparing against `view.defaultModel` keeps an untouched/equal
+    // field out of the request instead of sending a spurious clear.
+    const nextDefaultModel = (changes.defaultModel ?? '').trim();
+    const defaultChanged = changes.defaultModel !== undefined && nextDefaultModel !== view.defaultModel.trim();
+    const defaultDelta = defaultChanged ? nextDefaultModel : undefined;
+
     // Same server state means the same request would be a pointless round trip. The
     // dialog cannot normally get here (its action stays disabled while nothing is
     // pending), so this is a guard against a stale tab rather than a UX path.
@@ -9184,12 +9348,23 @@ const applyAgentConfiguration = async (
         // key at all. When the capability is off, both sides are `{}` — an unread map is never a
         // change, which is what keeps a legacy server out of the request.
         prefixStateTextOf(nextPrefixes ?? {}, nextMembers) === prefixStateTextOf(view.prefixes ?? {}, members) &&
+        // T7: a top-default-only draft is a real change and must reach the same PATCH;
+        // an untouched field is never part of the guard's "changed" answer.
+        !defaultChanged &&
         !busy
     ) {
         return { applied: false, message: 'Nothing changed.' };
     }
 
-    return await patchAgents(entry, ranks, nextMembers, nextModels, nextInstructions, nextPrefixes);
+    return await patchAgents(
+        entry,
+        ranks,
+        nextMembers,
+        nextModels,
+        nextInstructions,
+        nextPrefixes,
+        defaultDelta
+    );
 };
 
 // ---------------------------------------------------------------------------
@@ -9221,8 +9396,9 @@ const applyAgentConfiguration = async (
 //   - a CLEARED box sends `null`, which restores the inherited prompt. An empty string would
 //     store a prompt of nothing, and an omitted field would change nothing at all
 //     (../shared/harness-api.ts:1002-1011: omitted = no change, string = replace, null = clear);
-//   - the model map is restated COMPLETE against the FINAL member list, because the session
-//     PATCH replaces the field it names.
+//   - the model map is sent SPARSE: only the ids the reader touched on this save. The
+//     session PATCH MERGES, so untouched overrides stay server-side; a complete map was
+//     what pinned an inherited member when its baseline could not be known (T14).
 //
 // A rejected write leaves the dialog open with every draft (the dialog's own rule) but still
 // re-reads the conversation: an earlier write in the same sequence may have landed, and the
@@ -9266,6 +9442,16 @@ const applySessionConfiguration = async (
     // the one member a session can never detach, so the refusal says so.
     if (changes.entry !== undefined && changes.entry !== view.entry) {
         return { applied: false, message: 'The entry agent is fixed for a saved conversation.' };
+    }
+
+    // T7: a saved conversation's default is FROZEN with its definition — the top control
+    // is not rendered here, and there is no session route that can change the template's
+    // baseline. A stale/foreign caller naming one is refused rather than silently dropped.
+    if (changes.defaultModel !== undefined) {
+        return {
+            applied: false,
+            message: 'The default model is fixed for a saved conversation; start a new session to change it.'
+        };
     }
 
     // R20: a STARTED conversation runs the ranks its harness template defines — the
@@ -9395,52 +9581,96 @@ const applySessionConfiguration = async (
             });
         }
 
-        // 6. Models, built from the REFRESHED roster so a member added one request ago is on the
-        //    list its key belongs to and a removed one is off it (`modelsForMembers` filters to
-        //    the final set because the PATCH replaces the whole field).
+        // 6. Models. T7 splits the reader's choices by their WIRE, because the two maps
+        //    cannot express the same thing:
+        //      - INHERIT (value '') uses `PATCH .../agents/{agent}` with `model:null`, the
+        //        one route that clears a session override. The bulk session `agent_models`
+        //        patch MERGES and therefore cannot delete a key; replacing an inherit with
+        //        the resolved id would pin the agent instead of letting the baseline move.
+        //      - EXPLICIT ids keep the bulk PATCH, and send ONLY the choices the reader
+        //        made: the session map MERGES, so untouched overrides are preserved by the
+        //        server instead of being restated from an effective view that cannot
+        //        distinguish them from inheritance. Names are filtered to the REFRESHED
+        //        roster so a member added one request ago is valid and removed ones are not.
         if (drafted.length > 0) {
             const live = agentViewOf(instance);
-            const next = modelsForMembers(
-                { ...agentModelsOf(live.display), ...(instance.sessionModels ?? {}) },
-                live.members
-            );
+            const inherits: string[] = [];
+            const explicit: [string, string][] = [];
 
             for (const [name, model] of drafted) {
                 if (!live.members.includes(name)) continue;
 
                 const value = model.trim();
-                const resolved = live.fallback.trim();
+                if (value.length === 0) inherits.push(name);
+                else explicit.push([name, value]);
+            }
 
-                // A "use the default" choice becomes the resolved id rather than a deleted key:
-                // deleting here would leave the agent on the model it already runs (R2).
-                if (value.length === 0) {
-                    if (resolved.length > 0) next[name] = resolved;
-                    else delete next[name];
-                } else {
-                    next[name] = value;
+            // Inherit first: each null patch is its own request and restores exactly the
+            // `inherited_model` baseline the server reports. The local live map drops the
+            // key so a following bulk PATCH cannot restate the override it just cleared.
+            for (const name of inherits) {
+                const binding = await updateSessionAgent(sessionId, name, { model: null });
+
+                if (instance.sessionId !== sessionId) continue;
+
+                const cleared = { ...(instance.sessionModels ?? {}) };
+                delete cleared[name];
+                instance.sessionModels = cleared;
+
+                if (
+                    typeof binding.inherited_model === 'string' &&
+                    binding.inherited_model.trim().length > 0
+                ) {
+                    instance.sessionInheritedModels = {
+                        ...(instance.sessionInheritedModels ?? {}),
+                        [name]: binding.inherited_model.trim()
+                    };
                 }
             }
 
-            if (Object.keys(next).length === 0) {
-                return { applied: false, message: 'No model is available to select here yet.' };
+            if (explicit.length > 0) {
+                // T14: the session `agent_models` PATCH MERGES, so the body carries ONLY
+                // the choices the reader actually made. Restating untouched effective
+                // entries was what pinned a member whose baseline was unknown (the
+                // delayed/404 roster case); server-side merge already preserves every
+                // untouched override. Filter to the refreshed roster because a member
+                // added in this same save is validated by the route's final member set.
+                const after = agentViewOf(instance);
+                const next: Record<string, string> = {};
+
+                for (const [name, value] of explicit) {
+                    if (after.members.includes(name)) next[name] = value;
+                }
+
+                if (Object.keys(next).length === 0) {
+                    return { applied: false, message: 'No model is available to select here yet.' };
+                }
+
+                // `held` tells the helper the guard is already taken by this sequence, so it neither
+                // refuses the call nor releases the flag early.
+                const result = await patchSessionModels(instance, sessionId, next, {
+                    held: true,
+                    label,
+                    status: saved,
+                    result: saved
+                });
+
+                // The PATCH answer states the MODEL map and nothing else: it cannot say what the
+                // prompts or the roster look like now. So the conversation is re-read either way —
+                // a successful save has to paint the saved prompt in the box, and a refused one has
+                // to paint the roster the earlier writes of this sequence produced.
+                if (instance.sessionId === sessionId) await refreshSessionConfiguration(instance, sessionId);
+
+                return result;
             }
 
-            // `held` tells the helper the guard is already taken by this sequence, so it neither
-            // refuses the call nor releases the flag early.
-            const result = await patchSessionModels(instance, sessionId, next, {
-                held: true,
-                label,
-                status: saved,
-                result: saved
-            });
+            // Inherit-only: the single-agent null patches are the whole model write. No
+            // bulk PATCH is sent (an unchanged map would only bump the revision), and this
+            // branch owns the refresh and the honest status line.
+            await refreshSessionConfiguration(instance, sessionId);
+            setStatus('idle', saved);
 
-            // The PATCH answer states the MODEL map and nothing else: it cannot say what the
-            // prompts or the roster look like now. So the conversation is re-read either way —
-            // a successful save has to paint the saved prompt in the box, and a refused one has
-            // to paint the roster the earlier writes of this sequence produced.
-            if (instance.sessionId === sessionId) await refreshSessionConfiguration(instance, sessionId);
-
-            return result;
+            return { applied: true, message: saved };
         }
 
         // 7. No model write: this function owns the refresh and the honest status line.
@@ -9495,6 +9725,11 @@ const patchAgents = async (
     // ("this member starts with the instruction alone") and survives to the wire — the contract's
     // own spelling of a single-member clear is `{ "agent_prefixes": { "editor": [] } }`.
     prefixes?: Readonly<Record<string, HarnessPrefixTurn[]>>,
+    // T7: the harness-wide default model this request sets, or `undefined` when the reader
+    // did not touch it. `''` is a TOUCHED CLEAR and must reach the wire as `null`; a
+    // non-blank value is the new default. Never send an empty string (the contract stores
+    // "no default" as an absent key, not `""`).
+    defaultModel?: string,
     label = 'agent configuration'
 ): Promise<AgentApplyResult> => {
     const instance = current;
@@ -9539,6 +9774,11 @@ const patchAgents = async (
     // explicit clear server-side (../server/api.ts `patchHarness`: "Present = REPLACE the map;
     // `{}` is the explicit clear"), so no server change is needed for the clear to land.
     const sendsModels = includeModels || Object.keys(storedModelsOf(display, instance)).length > 0;
+    // T7: the default model is a SCALAR with three wire states, so the flag is simply
+    // "the reader touched it". An untouched draft (`undefined`) omits the field and the
+    // server keeps its value; a touched empty draft sends `null` and clears it.
+    const sendsDefault = defaultModel !== undefined;
+    const nextDefault = (defaultModel ?? '').trim();
     // U6: the same discipline for the third whole-map field, with one case the two text maps never
     // had. `prefixes === undefined` is not "an empty map", it is "this browser has never been told",
     // and an empty map sent on that basis would clear every band the server holds — so the
@@ -9578,6 +9818,10 @@ const patchAgents = async (
             ranks: nextRanks,
             ...(sendsModels ? { agent_models: models } : {}),
             ...(sendsInstructions ? { agent_instructions: instructions } : {}),
+            // T7: the top default. `undefined` (untouched) is omitted, a touched clear
+            // is `null` — never `''`, which the closed contract would reject or store as
+            // an empty default — and a non-blank id is set after trimming.
+            ...(sendsDefault ? { default_model: nextDefault.length > 0 ? nextDefault : null } : {}),
             // U6: the third whole-map field, and the only one of the three whose OMITTED state is the
             // common case rather than an edge case. `sendsPrefixes` is false exactly when this browser
             // has never read a band map (`prefixes === undefined`) — an omitted field then keeps every
@@ -9603,6 +9847,10 @@ const patchAgents = async (
         if (live !== undefined) {
             if (sendsModels) live.harnessModels = { ...models };
             if (sendsInstructions) live.harnessInstructions = { ...instructions };
+            // T7: the PATCH replaced the scalar with exactly what was sent; record the
+            // cleared state as `null` (not `undefined`) so the next view knows the
+            // definition really has no default instead of re-reading a stale document.
+            if (sendsDefault) live.harnessDefault = nextDefault.length > 0 ? nextDefault : null;
             // U6: the bands were REPLACED by exactly what was sent, so the template cache is restated
             // from the request rather than from the answer — the identified read a PATCH answer carries
             // publishes `agent_prefixes` only when the definition seeds at least one band, so an empty
@@ -12729,6 +12977,7 @@ const forgetDeletedSession = (id: string): void => {
         instance.frozen = undefined;
         instance.sessionModels = undefined;
         instance.sessionModel = undefined;
+        instance.sessionInheritedModels = undefined;
         instance.discovered = undefined;
         instance.pending = false;
         // The watermark, the compiled document and the raw JSON authority all belonged
@@ -15866,6 +16115,9 @@ const openSession = async (
         target.harnessInstructions = undefined;
         target.harnessColors = undefined;
         target.harnessModels = undefined;
+        // T7: the inherited baselines belong to the conversation being left too; the next
+        // roster read refills them, and a stale map would label another chat's agents.
+        target.sessionInheritedModels = undefined;
     }
     // N3: an answer card from the conversation being left cannot follow the
     // reader here; binding expires it before the new transcript is drawn.
@@ -15993,6 +16245,7 @@ const newSession = async (): Promise<void> => {
     instance.frozen = undefined;
     instance.sessionModels = undefined;
     instance.sessionModel = undefined;
+    instance.sessionInheritedModels = undefined;
     instance.discovered = undefined;
     // T7b (R6): the text/colour/model caches described the conversation being left. Without a
     // session this card edits the harness TEMPLATE again, and those maps are refilled by the

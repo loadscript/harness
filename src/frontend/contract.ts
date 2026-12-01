@@ -378,10 +378,10 @@ export const coreToolsOf = (descriptor: HarnessDescriptor, memberCount: number):
 // Per-agent model overrides (`agentModels`), read defensively.
 //
 // The map is optional and only present when a harness actually overrides a member
-// (protocol.ts HarnessDescriptor.agentModels). A member absent from the map uses
-// the session's settings model; the dropdown labels that no-override choice with
-// the resolved id (R18), never the word "inherit". Values are model ids only: no
-// provider or credential ever travels here.
+// (protocol.ts HarnessDescriptor.agentModels). A member absent from the map INHERITS
+// (T7: the harness default, then the session/global model); the dropdown labels that
+// choice `Inherit · <resolved model>`. Values are model ids only: no provider or
+// credential ever travels here.
 //
 // The same accessor reads a SessionSnapshot's effective map: the server freezes it
 // at creation with every member present, so a reload can render each agent's model
