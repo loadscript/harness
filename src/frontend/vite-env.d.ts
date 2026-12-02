@@ -3,9 +3,9 @@
 // frontend's CSS import (and any future asset import) typecheck.
 /// <reference types="vite/client" />
 
-// Composed at BUILD time by src/frontend/vite.config.ts (`define`) from
-// package.json's version and the build machine's clock, e.g.
-// "Harness v2.3.0(081345)". Nobody assigns it: it is a literal substitution.
+// Composed at BUILD time by src/frontend/vite.config.ts (`define`) from the
+// GitHub Actions build stamp (or the local build machine's clock), e.g.
+// "Harness 11.24.090537". Nobody assigns it: it is a literal substitution.
 //
 // `undefined` under vitest, whose config does not define it, so main.ts falls
 // back to the bare "Harness" name there. See src/frontend/build-label.ts.

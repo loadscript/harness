@@ -48,6 +48,14 @@ jobs:
             - name: Test
               run: npm test
 
+            # The topbar brand names the deployment ("Harness MM.DD.HHMMSS"),
+            # so CI stamps the build with the run's UTC clock. GitHub's
+            # expression language cannot format a time, hence `date`; the
+            # result is read by src/frontend/vite.config.ts.
+            - name: Build stamp
+              id: stamp
+              run: echo "stamp=$(date -u +'%m.%d.%H%M%S')" >> "$GITHUB_OUTPUT"
+
             # Pages serves this repo under the /harness/ project path, so the
             # bundle's asset URLs must be prefixed. `PLAYGROUND_BASE` is what
             # src/frontend/vite.config.ts reads for `base`; the default `/`
@@ -62,6 +70,7 @@ jobs:
               run: npm run build:frontend
               env:
                   PLAYGROUND_BASE: harness
+                  HARNESS_BUILD_STAMP: ${{ steps.stamp.outputs.stamp }}
 
             - name: Configure Pages
               if: github.event_name != 'pull_request'

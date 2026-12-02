@@ -41,7 +41,6 @@
 // README's Server and UI section documents that warning.
 
 import { defineConfig } from 'vite';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEV_SERVER_HOST, apiProxyRoutes } from './vite-proxy.ts';
 import { formatBuildStamp, formatHarnessUiLabel } from './build-label.ts';
@@ -52,23 +51,16 @@ import { formatBuildStamp, formatHarnessUiLabel } from './build-label.ts';
 export { API_PROXY_KEY, DEFAULT_DEV_API, apiProxyRoutes, createApiProxy, createApiProxyRoutes } from './vite-proxy.ts';
 export type { ApiProxy } from './vite-proxy.ts';
 
-// Build identity for the topbar brand: "Harness v<package version>(<DDHHMM>)".
+// Build identity for the topbar brand: "Harness <MM.DD.HHMMSS>".
 //
 // Composed HERE, once per build, because the label must name the artifact that
-// was produced: package.json's `version` (unavailable to the browser) plus the
-// build machine's clock (GitHub Actions runners are UTC, so a CI build stamps the
-// UTC day and time it ran). `define` inlines the literal as
-// `__HARNESS_UI_LABEL__`; main.ts keeps a bare-name fallback for hosts whose
-// config does not define it (vitest).
+// was produced. GitHub Actions sets `HARNESS_BUILD_STAMP` (ci.yml) so the stamp
+// is the UTC moment of the run; a local build falls back to the build machine's
+// clock. `define` inlines the literal as `__HARNESS_UI_LABEL__`; main.ts keeps
+// a bare-name fallback for hosts whose config does not define it (vitest).
 // See ./build-label.ts for why this is not computed in the browser.
-const packageVersion: string = JSON.parse(
-    // This config lives at src/frontend/vite.config.ts, so the package root is
-    // two levels up. Vite rewrites `import.meta.url` to this config's real path
-    // even though it bundles the config into a temp module, so the lookup works
-    // from any cwd (root script, workspace script, CI).
-    readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf-8')
-).version;
-const harnessUiLabel = formatHarnessUiLabel(packageVersion, formatBuildStamp(new Date()));
+const buildStamp = process.env.HARNESS_BUILD_STAMP?.trim() || formatBuildStamp(new Date());
+const harnessUiLabel = formatHarnessUiLabel(buildStamp);
 
 // Normalize a deployment subpath to a leading+trailing slash. The default is
 // root, which is where the static handler mounts the build.

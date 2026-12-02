@@ -2667,9 +2667,9 @@ const topbar = el('header', 'topbar');
 // no misleading `aria-expanded=false`). Its visual styling is unchanged.
 const brand = el('button', 'brand');
 brand.type = 'button';
-// Build identity ("Harness v2.3.0(081345)"): version from package.json plus
-// the build stamp (day, hour, minute), both inlined at build time by
-// src/frontend/vite.config.ts.
+// Build identity ("Harness 11.24.090537"): the build stamp
+// (month.day.HHMMSS), inlined at build time by
+// src/frontend/vite.config.ts from the CI-injected stamp (or the local clock).
 // The bare name is the fallback for a host that does not define the constant
 // (the UI's vitest config), so tests and any non-Vite bundle keep a valid label.
 // See src/frontend/build-label.ts.
