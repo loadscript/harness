@@ -7892,10 +7892,11 @@ body.is-resizing-rail {
 }
 
 /* N3 actionRequest cards ----------------------------------------------------
-   A question block lives inside the emitting invocation's flow (root tile or a
-   child entry). Recommended option first + highlighted, alternatives after, and
-   the custom answer is ALWAYS present. Non-root requests are read-only and use
-   the same surface with the controls omitted. */
+   A question block lives inside its actionRequest group wrapper, and that wrapper
+   sits in the emitting invocation's flow (root tile or a child entry). Recommended
+   option first + highlighted, alternatives after, and the custom answer is ALWAYS
+   present. Non-root requests are read-only and use the same surface with the
+   controls omitted. */
 .action-request {
     display: flex;
     flex-direction: column;
@@ -7911,6 +7912,78 @@ body.is-resizing-rail {
 
 .action-request[data-readonly='true'] {
     border-left-color: var(--muted);
+}
+
+/* R1/R2 grouped actionRequest ------------------------------------------------
+   One `actionRequest` call may ask N questions, each of which stays its own
+   answerable card. The wrapper owns those cards and the "answer all" header, so
+   a multi-question ask reads as one block and its progress can be counted. A
+   single-question call keeps this wrapper but hides the header (`data-multi`),
+   which is the original card UX. The `Question N` prefix is CSS-generated and
+   appears only for a multi member, so no wire field or extra card text is needed. */
+.action-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 8px 0 0;
+    counter-reset: action-question;
+}
+
+.action-group > .action-request {
+    margin: 0;
+}
+
+.action-group[data-multi='true'] > .action-request {
+    counter-increment: action-question;
+}
+
+.action-group[data-multi='true'] > .action-request .action-question::before {
+    content: 'Question ' counter(action-question) ' · ';
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.action-group-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 6px 10px;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    overflow-wrap: anywhere;
+}
+
+/* Author `display:flex` would otherwise defeat the UA `[hidden]` rule that keeps
+   a group-of-one chrome-free (R3). */
+.action-group-header[hidden] {
+    display: none;
+}
+
+.action-group-title {
+    margin: 0;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.action-group-progress {
+    margin: 0;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: normal;
+}
+
+.action-group[data-complete='true'] .action-group-progress {
+    color: var(--ok);
 }
 
 .action-question {
@@ -8109,6 +8182,7 @@ body.is-resizing-rail {
 
 @media (forced-colors: active) {
     .action-request,
+    .action-group-header,
     .action-option,
     .action-option-static {
         border-color: CanvasText;

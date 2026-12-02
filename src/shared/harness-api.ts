@@ -225,7 +225,7 @@ export const HARNESS_SERVICE_LIMITS = {
     attachment_bytes: 4194304,
     total_attachment_bytes: 8388608,
     result_references: 16,
-    pending_actions: 4,
+    pending_actions: 10,
     steer_records: 64,
     created_tools: 32,
     tool_result_bytes: 32768,
@@ -2889,7 +2889,7 @@ export interface RecordsSignal {
 }
 
 /**
- * Envelope of the owner questions still waiting. Live requests only, in the order they were opened, at most 4.
+ * Envelope of the owner questions still waiting. Live requests only, in the order they were opened, at most 10.
  * A request restored from disk is expired and is NOT listed, because its promise no longer exists.
  * Closed object: the server sends no property outside this set (additionalProperties: false).
  */

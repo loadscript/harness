@@ -128,6 +128,82 @@ export const composerLineHeight = (
     return (size > 0 ? size : COMPOSER_FONT_SIZE_FALLBACK) * COMPOSER_LINE_HEIGHT_RATIO;
 };
 
+// --- inner-scroll preservation across the `height: auto` measurement ---------
+//
+// `autoGrow` grows/shrinks the field by clearing its inline height first, which
+// removes the field's inner overflow for one style pass. The browser then clamps
+// `scrollTop` to 0, and the final height write leaves it at 0: every keystroke in a
+// field that had reached its line cap snapped a scrolled draft back to the first
+// line. `reflowLayout` repeats the measurement on a window resize (the on-screen
+// keyboard opening on a phone), so it snapped there too. This capture/restore pair
+// is the whole fix, kept pure so jsdom (no layout) can pin it exactly.
+
+// The scroll metrics read off the field BEFORE the transient `height: auto` write.
+export type ComposerScrollSnapshot = {
+    // The offset to put back, normalized to a non-negative number.
+    scrollTop: number;
+    // True when the field was showing its bottom edge. A following field stays
+    // pinned to the NEW bottom as the box changes size; every other field keeps
+    // the exact offset it was holding.
+    atBottom: boolean;
+};
+
+// Inner travel range of the scroller, normalized for hosts that report no layout.
+// Non-finite (jsdom/detached node) and non-positive differences both mean "no
+// overflow", i.e. the only valid `scrollTop` is 0.
+const composerOverflow = (scrollHeight: number, clientHeight: number): number => {
+    const overflow = scrollHeight - clientHeight;
+
+    return Number.isFinite(overflow) && overflow > 0 ? overflow : 0;
+};
+
+// Capture half of the contract. Call this BEFORE mutating the height.
+//
+// The 1px tolerance is the same edge gate the transcript uses (ui/turns.ts): a
+// fractional `scrollHeight - clientHeight` must not make a pinned field look
+// scrolled up. `composerOverflow` makes no-overflow environments (jsdom without a
+// stubbed metric, a detached node) read as "at the bottom", which is also what the
+// browser reports there and whose restore target is 0 anyway.
+export const composerScrollCapture = (metrics: {
+    scrollTop: number;
+    scrollHeight: number;
+    clientHeight: number;
+}): ComposerScrollSnapshot => {
+    const top = Number.isFinite(metrics.scrollTop) && metrics.scrollTop > 0 ? metrics.scrollTop : 0;
+    const overflow = composerOverflow(metrics.scrollHeight, metrics.clientHeight);
+
+    return { scrollTop: top, atBottom: overflow - top <= 1 };
+};
+
+// Restore half: where `scrollTop` must land AFTER the final capped height is
+// written. A pinned field follows the new bottom; otherwise the prior offset is
+// restored exactly, clamped to the new travel range (content may have been deleted
+// below the reader, shrinking the scroller under the old offset). No overflow at
+// all means 0 — the field has no inner scrollbar to place.
+export const composerScrollRestore = (
+    snapshot: ComposerScrollSnapshot,
+    metrics: { scrollHeight: number; clientHeight: number }
+): number => {
+    const maxScroll = composerOverflow(metrics.scrollHeight, metrics.clientHeight);
+
+    if (maxScroll === 0) return 0;
+
+    return snapshot.atBottom ? maxScroll : Math.min(snapshot.scrollTop, maxScroll);
+};
+
+// Run one height mutation with the field's inner scroll preserved. The callback
+// owns the measurement and the final height write (the existing `autoGrow` math);
+// capture and restore happen on this side, so the caller cannot forget either half.
+// Reading `scrollHeight`/`clientHeight` again after the callback is deliberate: the
+// restore target is derived from the FINAL box, not from the transient auto box.
+export const composerGrowPreservingScroll = (element: HTMLElement, grow: () => void): void => {
+    const snapshot = composerScrollCapture(element);
+
+    grow();
+
+    element.scrollTop = composerScrollRestore(snapshot, element);
+};
+
 // The metrics autoGrow reads off the live element before asking for the cap.
 export type ComposerHeightMetrics = {
     // Viewport width in CSS px (window.innerWidth); selects 3 vs 5 lines.

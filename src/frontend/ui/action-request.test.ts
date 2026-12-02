@@ -10,6 +10,7 @@
 //   - expiry is terminal and an authoritative answer still wins.
 
 import type { HarnessActionAnswer, HarnessActionRequest } from '../../types';
+import type { ActionCardState } from './action-request';
 import { actionChoiceText, createActionRequestCard } from './action-request';
 
 const request = (overrides: Partial<HarnessActionRequest> = {}): HarnessActionRequest => ({
@@ -226,5 +227,131 @@ describe('createActionRequestCard (read-only child)', () => {
 
         expect(card.state()).toBe('answered');
         expect(card.element.querySelector('.action-status')?.textContent).toBe('Auto-answered: Gamma');
+    });
+});
+
+// R2 (grouped actionRequest): the card is one member of a question group, and the
+// board owns that group's progress line. These tests pin the exact transition list
+// the board listens to — one notification per REAL state change, never for a
+// re-statement of the same state and never for a plain selection.
+describe('createActionRequestCard onStateChange', () => {
+    it('reports submitting then answered for a successful submit', async () => {
+        const states: ActionCardState[] = [];
+        const card = createActionRequestCard({
+            request: request(),
+            interactive: true,
+            onStateChange: (state) => states.push(state),
+            onAnswer: async () => undefined
+        });
+        const root = card.element;
+        document.body.replaceChildren(root);
+
+        root.querySelector<HTMLInputElement>('input[value="b"]')?.click();
+        expect(states).toEqual([]);
+
+        root.querySelector<HTMLButtonElement>('.action-submit')?.click();
+        expect(states).toEqual(['submitting']);
+
+        await flush();
+        expect(states).toEqual(['submitting', 'answered']);
+
+        // The board normally re-applies the same authoritative answer after a mount;
+        // that is not a second transition.
+        card.setAnswer({
+            requestId: 'req-1',
+            choice: { kind: 'option', optionId: 'b' },
+            source: 'owner'
+        });
+        expect(states).toEqual(['submitting', 'answered']);
+    });
+
+    it('reports a recoverable failure, its pending recovery, and the retry', async () => {
+        const states: ActionCardState[] = [];
+        let fail = true;
+        const card = createActionRequestCard({
+            request: request(),
+            interactive: true,
+            onStateChange: (state) => states.push(state),
+            onAnswer: async () => {
+                if (fail) throw new Error('network down');
+            }
+        });
+        const root = card.element;
+        document.body.replaceChildren(root);
+
+        root.querySelector<HTMLInputElement>('input[value="a"]')?.click();
+        root.querySelector<HTMLButtonElement>('.action-submit')?.click();
+        expect(states).toEqual(['submitting']);
+
+        await flush();
+        expect(states).toEqual(['submitting', 'error']);
+
+        // Selecting again after the error is the documented recovery path.
+        root.querySelector<HTMLInputElement>('input[value="b"]')?.click();
+        expect(states).toEqual(['submitting', 'error', 'pending']);
+
+        fail = false;
+        root.querySelector<HTMLButtonElement>('.action-submit')?.click();
+        expect(states).toEqual(['submitting', 'error', 'pending', 'submitting']);
+
+        await flush();
+        expect(states).toEqual(['submitting', 'error', 'pending', 'submitting', 'answered']);
+
+        // Answered never regresses to expired, so no further notification.
+        card.setExpired('This question expired when the turn ended.');
+        expect(states).toEqual(['submitting', 'error', 'pending', 'submitting', 'answered']);
+        expect(card.state()).toBe('answered');
+    });
+
+    it('reports expiration once and still accepts a later authoritative answer', () => {
+        const states: ActionCardState[] = [];
+        const card = createActionRequestCard({
+            request: request(),
+            interactive: true,
+            onStateChange: (state) => states.push(state)
+        });
+        document.body.replaceChildren(card.element);
+
+        card.setExpired('This question expired when the turn ended.');
+        card.setExpired('a repeated expiry is not a transition');
+        expect(states).toEqual(['expired']);
+
+        card.setAnswer({
+            requestId: 'req-1',
+            choice: { kind: 'custom', text: 'late answer' },
+            source: 'owner'
+        });
+        expect(states).toEqual(['expired', 'answered']);
+    });
+
+    it('reports the recorded initial answer at construction', () => {
+        const states: ActionCardState[] = [];
+        const card = createActionRequestCard({
+            request: request(),
+            interactive: false,
+            answer: {
+                requestId: 'req-1',
+                choice: { kind: 'option', optionId: 'b' },
+                source: 'owner'
+            },
+            onStateChange: (state) => states.push(state)
+        });
+
+        expect(states).toEqual(['answered']);
+        expect(card.state()).toBe('answered');
+    });
+
+    it('reports the read-only expiry path too', () => {
+        const states: ActionCardState[] = [];
+        const card = createActionRequestCard({
+            request: request(),
+            interactive: false,
+            onStateChange: (state) => states.push(state)
+        });
+        document.body.replaceChildren(card.element);
+
+        card.setExpired('This question expired when the turn ended.');
+        expect(states).toEqual(['expired']);
+        expect(card.element.dataset.state).toBe('expired');
     });
 });

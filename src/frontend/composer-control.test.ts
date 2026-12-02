@@ -298,6 +298,60 @@ const mount = async (): Promise<void> => {
     await flush();
 };
 
+// jsdom has no layout, so the field's scroll box is stubbed. `scrollHeight` mirrors
+// the browser's clamp during the transient `height: 'auto'` read that autoGrow uses
+// to measure its content — without that clamp emulation the regression (scrollTop
+// snapped to 0) would be invisible here. Metrics are mutable so a test can grow or
+// shrink the content between keystrokes like a real draft does.
+type ComposerScrollStub = {
+    metrics: { scrollHeight: number; clientHeight: number };
+    read: () => number;
+};
+
+const stubComposerScroll = (
+    input: HTMLElement,
+    initial: { scrollTop: number; scrollHeight: number; clientHeight: number }
+): ComposerScrollStub => {
+    let scrollTop = initial.scrollTop;
+    const metrics = { scrollHeight: initial.scrollHeight, clientHeight: initial.clientHeight };
+    const maxScroll = (): number => Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+
+    Object.defineProperty(input, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+            scrollTop = Math.min(Math.max(0, value), maxScroll());
+        }
+    });
+    Object.defineProperty(input, 'scrollHeight', {
+        configurable: true,
+        get: () => {
+            // A real browser clamps the inner offset to 0 the moment `height: auto`
+            // removes the overflow; the final height write then leaves it there.
+            if (input.style.height === 'auto') scrollTop = 0;
+            return metrics.scrollHeight;
+        }
+    });
+    Object.defineProperty(input, 'clientHeight', {
+        configurable: true,
+        get: () => metrics.clientHeight
+    });
+
+    return { metrics, read: () => scrollTop };
+};
+
+// The same inline metrics the growth test pins: a 20px line, 10px top + bottom
+// padding and a 1px border each side => 3/5-line caps of 82px/122px. They are inline
+// because jsdom's computed style has no box metrics of its own.
+const stubComposerFieldMetrics = (input: HTMLElement): void => {
+    input.style.lineHeight = '20px';
+    input.style.fontSize = '13.5px';
+    input.style.paddingTop = '10px';
+    input.style.paddingBottom = '10px';
+    input.style.borderTopWidth = '1px';
+    input.style.borderBottomWidth = '1px';
+};
+
 beforeEach(() => {
     vi.resetModules();
     localStorage.clear();
@@ -1216,6 +1270,85 @@ it('caps growth at 3 text lines on a phone and 5 on desktop, scrolling past the 
     await flush();
     await flush();
     expect(byClass('.composer-action', 'button').dataset.action).toBe('stop');
+});
+
+// R1/R2 (mobile follow-up): the transient `height: 'auto'` measurement removes the
+// field's inner overflow, the browser clamps `scrollTop` to 0, and the final height
+// write left it there — every keystroke in a capped field snapped a scrolled draft
+// back to line one. `reflowLayout` re-measured on window resize (the on-screen
+// keyboard opening), repeating the snap. Both now go through `autoGrow`, which keeps
+// the reader's offset or follows the bottom they were pinned to.
+
+it('keeps the reader inner scroll position while typing and on a viewport resize', async () => {
+    stubServer();
+    await mount();
+
+    const input = byClass('.composer-input', 'div');
+    stubComposerFieldMetrics(input);
+    // maxScroll = 400 - 80 = 320; 80 is a reader well away from the bottom.
+    const scroll = stubComposerScroll(input, { scrollTop: 80, scrollHeight: 400, clientHeight: 80 });
+
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('122px');
+    expect(scroll.read()).toBe(80);
+
+    // The keyboard opening is a window resize; the phone cap applies and the same
+    // restore must put the reader back at 80 rather than snapping to the top.
+    const originalWidth = window.innerWidth;
+    try {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, value: 600 });
+        window.dispatchEvent(new Event('resize'));
+        expect(input.style.height).toBe('82px');
+        expect(scroll.read()).toBe(80);
+    } finally {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+    }
+});
+
+it('follows the new bottom when the field was pinned there', async () => {
+    stubServer();
+    await mount();
+
+    const input = byClass('.composer-input', 'div');
+    stubComposerFieldMetrics(input);
+    // maxScroll = 300 - 100 = 200, exactly where the reader sits: pinned.
+    const scroll = stubComposerScroll(input, { scrollTop: 200, scrollHeight: 300, clientHeight: 100 });
+
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('122px');
+    // Pre-fix this was 0: the transient auto measurement clamped it and nothing
+    // put the pinned reader back on the bottom edge.
+    expect(scroll.read()).toBe(200);
+
+    // More rows arrive below and the browser brings the caret (and the field) to
+    // the new bottom before the input event reaches the handler. jsdom has no
+    // caret, so the stub is moved the way the browser would move it.
+    scroll.metrics.scrollHeight = 500;
+    input.scrollTop = 400;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('122px');
+    expect(scroll.read()).toBe(400);
+});
+
+it('clamps a shrunk field and lands on 0 when the content no longer overflows', async () => {
+    stubServer();
+    await mount();
+
+    const input = byClass('.composer-input', 'div');
+    stubComposerFieldMetrics(input);
+    // maxScroll = 300; 200 is scrolled up, away from the bottom.
+    const scroll = stubComposerScroll(input, { scrollTop: 200, scrollHeight: 400, clientHeight: 100 });
+
+    // Deleting rows below the reader shrinks the travel range to 150.
+    scroll.metrics.scrollHeight = 250;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('122px');
+    expect(scroll.read()).toBe(150);
+
+    // The box now fits every row: there is no inner overflow left, so it is 0.
+    scroll.metrics.clientHeight = 250;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(scroll.read()).toBe(0);
 });
 
 // --- R8/T15: the composer is never focused programmatically -------------------

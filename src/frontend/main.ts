@@ -363,6 +363,7 @@ import { createInfoIcon, createWarningIcon } from './ui/info-icon';
 import {
     composerActionOf,
     composerFieldHeight,
+    composerGrowPreservingScroll,
     composerMaxHeight,
     composerStopOf
 } from './ui/composer';
@@ -4825,27 +4826,36 @@ composer.addEventListener('drop', (event) => {
 // the border back (border-box) and clamps to the LINE cap computed here (3 text lines
 // on a phone viewport, 5 on desktop), not to a fixed stylesheet box. jsdom has no
 // layout (scrollHeight === 0), so the stylesheet's one-row height is left in place.
+//
+// R1/R2 (mobile follow-up): the transient `height: auto` removes the field's inner
+// overflow, so the browser clamps `scrollTop` to 0 while we measure. Wrapping the
+// whole mutation in `composerGrowPreservingScroll` captures the reader's offset
+// first and puts it back (or follows the new bottom) after the final height write;
+// `reflowLayout` goes through the same `autoGrow`, so the keyboard-driven resize
+// is covered too. The height/cap math is untouched inside the callback.
 const autoGrow = (): void => {
-    input.style.height = 'auto';
+    composerGrowPreservingScroll(input, () => {
+        input.style.height = 'auto';
 
-    const styles = getComputedStyle(input);
-    const borders =
-        (Number.parseFloat(styles.borderTopWidth) || 0) +
-        (Number.parseFloat(styles.borderBottomWidth) || 0);
-    // R5: read the cap from the LIVE computed metrics every time, so a resize across
-    // the 860px breakpoint, a zoom change or a restyled font is honoured without a
-    // keystroke. `window.innerWidth` is the same viewport width CSS media queries use.
-    const maxHeight = composerMaxHeight({
-        viewportWidth: window.innerWidth,
-        lineHeight: styles.lineHeight,
-        fontSize: styles.fontSize,
-        paddingTop: styles.paddingTop,
-        paddingBottom: styles.paddingBottom,
-        borders
+        const styles = getComputedStyle(input);
+        const borders =
+            (Number.parseFloat(styles.borderTopWidth) || 0) +
+            (Number.parseFloat(styles.borderBottomWidth) || 0);
+        // R5: read the cap from the LIVE computed metrics every time, so a resize across
+        // the 860px breakpoint, a zoom change or a restyled font is honoured without a
+        // keystroke. `window.innerWidth` is the same viewport width CSS media queries use.
+        const maxHeight = composerMaxHeight({
+            viewportWidth: window.innerWidth,
+            lineHeight: styles.lineHeight,
+            fontSize: styles.fontSize,
+            paddingTop: styles.paddingTop,
+            paddingBottom: styles.paddingBottom,
+            borders
+        });
+        const height = composerFieldHeight(input.scrollHeight, borders, maxHeight);
+
+        input.style.height = height > 0 ? `${height}px` : '';
     });
-    const height = composerFieldHeight(input.scrollHeight, borders, maxHeight);
-
-    input.style.height = height > 0 ? `${height}px` : '';
 
     // R3 (T3): the field's growth is what changes the composer's outer height, so the
     // floating scratch button re-anchors in the same pass.

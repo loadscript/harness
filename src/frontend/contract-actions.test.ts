@@ -7,6 +7,7 @@
 // `kind`/`branchId` metadata so fork/autoanswer rows can be labelled.
 
 import type { HarnessEvent } from '../server/protocol';
+import { HARNESS_SERVICE_LIMITS } from '../shared/harness-api';
 import {
     actionAnswerEventOf,
     actionAnswerOf,
@@ -139,6 +140,37 @@ describe('event guards', () => {
         ).toBeUndefined();
     });
 
+    it('keeps two frames that share one callId distinct', () => {
+        // R1: a grouped actionRequest call emits N per-question frames that share
+        // the call identity. The parser must preserve both — the UI later groups
+        // them — and must not merge their request ids/questions.
+        const first = {
+            type: 'action_request',
+            agent: 'writer',
+            callId: 'call-1',
+            request: { ...request, requestId: 'req-1' }
+        } as unknown as HarnessEvent;
+        const second = {
+            type: 'action_request',
+            agent: 'writer',
+            callId: 'call-1',
+            request: { ...request, requestId: 'req-2', question: 'Which folder?' }
+        } as unknown as HarnessEvent;
+
+        const parsedFirst = actionRequestEventOf(first);
+        const parsedSecond = actionRequestEventOf(second);
+
+        expect(parsedFirst?.callId).toBe('call-1');
+        expect(parsedSecond?.callId).toBe('call-1');
+        expect(parsedFirst?.request).toEqual({ ...request, requestId: 'req-1' });
+        expect(parsedSecond?.request).toEqual({
+            ...request,
+            requestId: 'req-2',
+            question: 'Which folder?'
+        });
+        expect(parsedFirst?.request).not.toBe(parsedSecond?.request);
+    });
+
     it('rejects an action_answer whose envelope names a different request', () => {
         const answer = {
             requestId: 'req-1',
@@ -231,5 +263,14 @@ describe('threadOf N3 metadata', () => {
 
     it('drops an unknown kind and a blank branch id', () => {
         expect(threadOf({ thread: { id: 't1', kind: 'other', branchId: '' } })).toEqual({ id: 't1' });
+    });
+});
+
+// R5: the checked-in mirror of the harness service contract. A grouped ask can
+// hold up to ten questions; the client must advertise the same ceiling the server
+// enforces, or a group of five would look impossible before it was ever sent.
+describe('HARNESS_SERVICE_LIMITS pending_actions mirror', () => {
+    it('advertises ten pending actions', () => {
+        expect(HARNESS_SERVICE_LIMITS.pending_actions).toBe(10);
     });
 });

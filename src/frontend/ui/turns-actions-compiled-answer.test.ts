@@ -34,10 +34,10 @@ const REQUEST: HarnessActionRequest = {
     allowCustom: true
 };
 
-const requestEvent = (requestId = 'req-1') => ({
+const requestEvent = (requestId = 'req-1', callId = 'call-1') => ({
     type: 'action_request',
     agent: 'worker',
-    callId: 'call-1',
+    callId,
     request: { ...REQUEST, requestId }
 });
 
@@ -167,6 +167,102 @@ describe('a settled/reloaded root card with a recorded answer (R4)', () => {
         expect(card.dataset.state).toBe('answered');
         expect(card.querySelector('.action-status')?.textContent).toBe('Answered: Path A');
         expect(card.querySelector('.action-note')).toBeNull();
+    });
+});
+
+describe('grouped compiled action steps (R1/R4)', () => {
+    const groupOf = (turn: ReturnType<typeof settledTile>['turn']): HTMLElement => {
+        const group = turn.element.querySelector<HTMLElement>('.action-group');
+
+        if (group === null) throw new Error('no action group was painted');
+
+        return group;
+    };
+    const cardsOf = (group: HTMLElement): HTMLElement[] =>
+        [...group.children].filter(
+            (child): child is HTMLElement =>
+                child instanceof HTMLElement && child.classList.contains('action-request')
+        );
+    const progressOf = (group: HTMLElement): string =>
+        group.querySelector('.action-group-progress')?.textContent ?? '';
+    // A RUNNING compiled tile: its unanswered steps are live questions (a settled
+    // `done` record expires them, which is the honest state pinned elsewhere).
+    const liveTile = () => {
+        const board = createTurnBoard({});
+        document.body.replaceChildren(board.element);
+        board.bindSession('s1');
+
+        const turn = board.adopt(recordOf([], 'running'));
+        board.expand(turn);
+
+        return { board, turn };
+    };
+
+    it('groups compiled steps that share a callId and keeps the group across repaints', () => {
+        const { turn } = liveTile();
+        const record = recordOf([requestEvent('req-1'), requestEvent('req-2')], 'running');
+
+        turn.renderDisplay(projectTurn(record, CONTEXT).display);
+
+        let groups = [...turn.element.querySelectorAll<HTMLElement>('.action-group')];
+        expect(groups).toHaveLength(1);
+        expect(groups[0].dataset.callId).toBe('call-1');
+        expect(cardsOf(groups[0]).map((card) => card.dataset.requestId)).toEqual(['req-1', 'req-2']);
+        expect(progressOf(groups[0])).toBe('0 of 2 answered — answer all to continue');
+
+        // A second full paint is the `flow.replaceChildren()` path; it must rebuild
+        // the wrapper rather than lose or duplicate its members.
+        turn.renderDisplay(projectTurn(record, CONTEXT).display);
+
+        groups = [...turn.element.querySelectorAll<HTMLElement>('.action-group')];
+        expect(groups).toHaveLength(1);
+        expect(cardsOf(groups[0]).map((card) => card.dataset.requestId)).toEqual(['req-1', 'req-2']);
+        expect(turn.element.querySelectorAll('.action-request')).toHaveLength(2);
+    });
+
+    it('updates progress from recorded answers and keeps an interleaved notice outside the group', () => {
+        const { turn } = settledTile();
+        // The answer to req-1 precedes req-2, so the projector's `answered · …`
+        // notice sits BETWEEN the two step nodes. The group must still own both
+        // cards and stay together at the first member's position.
+        const record = recordOf([
+            requestEvent('req-1'),
+            answerEvent('req-1', 'a'),
+            requestEvent('req-2'),
+            answerEvent('req-2', 'b')
+        ]);
+
+        turn.renderDisplay(projectTurn(record, CONTEXT).display);
+
+        const group = groupOf(turn);
+        const cards = cardsOf(group);
+        expect(cards.map((card) => card.dataset.requestId)).toEqual(['req-1', 'req-2']);
+        expect(cards.map((card) => card.dataset.state)).toEqual(['answered', 'answered']);
+        expect(progressOf(group)).toBe('All 2 questions answered');
+        expect(group.dataset.complete).toBe('true');
+        // The notice is prose between the questions, not a member card and not
+        // swallowed by the wrapper.
+        expect(group.textContent).not.toContain('answered · Path A');
+        expect(turn.element.textContent).toContain('answered · Path A');
+    });
+
+    it('keeps both cards and the answered progress after another repaint', () => {
+        const { turn } = settledTile();
+        const record = recordOf([
+            requestEvent('req-1'),
+            requestEvent('req-2'),
+            answerEvent('req-1', 'a'),
+            answerEvent('req-2', 'b')
+        ]);
+
+        turn.renderDisplay(projectTurn(record, CONTEXT).display);
+        turn.renderDisplay(projectTurn(record, CONTEXT).display);
+
+        const group = groupOf(turn);
+        expect(turn.element.querySelectorAll('.action-group')).toHaveLength(1);
+        expect(cardsOf(group).map((card) => card.dataset.requestId)).toEqual(['req-1', 'req-2']);
+        expect(cardsOf(group).map((card) => card.dataset.state)).toEqual(['answered', 'answered']);
+        expect(progressOf(group)).toBe('All 2 questions answered');
     });
 });
 

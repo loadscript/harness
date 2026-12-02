@@ -12,9 +12,12 @@ import { describe, expect, it } from 'vitest';
 import {
     composerActionOf,
     composerFieldHeight,
+    composerGrowPreservingScroll,
     composerLineHeight,
     composerMaxHeight,
-    composerMaxLines
+    composerMaxLines,
+    composerScrollCapture,
+    composerScrollRestore
 } from './composer';
 
 describe('composerActionOf', () => {
@@ -228,5 +231,145 @@ describe('composerMaxHeight', () => {
                 borders: 0
             })
         ).toBe(120);
+    });
+});
+
+// R1/R2 (mobile follow-up): the transient `height: auto` measurement removes the
+// field's overflow and the browser clamps `scrollTop` to 0. These pin the exact
+// capture/restore math that puts the reader back: scrolled-up stays exact, a
+// bottom-pinned field follows the new bottom, and a shrink clamps to the new range.
+describe('composerScrollCapture / composerScrollRestore', () => {
+    it('captures a scrolled-up offset and restores the exact value afterwards', () => {
+        const snapshot = composerScrollCapture({ scrollTop: 80, scrollHeight: 400, clientHeight: 100 });
+
+        expect(snapshot).toEqual({ scrollTop: 80, atBottom: false });
+        expect(composerScrollRestore(snapshot, { scrollHeight: 400, clientHeight: 100 })).toBe(80);
+        // The same offset survives a LARGER final content box (rows added below).
+        expect(composerScrollRestore(snapshot, { scrollHeight: 600, clientHeight: 100 })).toBe(80);
+    });
+
+    it('treats the bottom edge as pinned within one pixel', () => {
+        // maxScroll = 300: 299 is still the edge, 298 is a reader who scrolled up.
+        expect(
+            composerScrollCapture({ scrollTop: 299, scrollHeight: 400, clientHeight: 100 })
+        ).toEqual({ scrollTop: 299, atBottom: true });
+        expect(
+            composerScrollCapture({ scrollTop: 298, scrollHeight: 400, clientHeight: 100 })
+        ).toEqual({ scrollTop: 298, atBottom: false });
+    });
+
+    it('follows the NEW bottom when the field was pinned there', () => {
+        const snapshot = composerScrollCapture({ scrollTop: 300, scrollHeight: 400, clientHeight: 100 });
+
+        expect(snapshot).toEqual({ scrollTop: 300, atBottom: true });
+        // 600 - 100 = a new maxScroll of 500, not the old 300.
+        expect(composerScrollRestore(snapshot, { scrollHeight: 600, clientHeight: 100 })).toBe(500);
+        // A shrink under a pinned reader also lands on the new (smaller) bottom.
+        expect(composerScrollRestore(snapshot, { scrollHeight: 350, clientHeight: 100 })).toBe(250);
+    });
+
+    it('clamps a scrolled-up offset to a shrunk travel range', () => {
+        const snapshot = composerScrollCapture({ scrollTop: 200, scrollHeight: 400, clientHeight: 100 });
+
+        expect(snapshot.atBottom).toBe(false);
+        // 250 - 100 = 150: the old 200 is no longer reachable.
+        expect(composerScrollRestore(snapshot, { scrollHeight: 250, clientHeight: 100 })).toBe(150);
+    });
+
+    it('lands on 0 when there is no overflow at all', () => {
+        const snapshot = composerScrollCapture({ scrollTop: 0, scrollHeight: 80, clientHeight: 100 });
+
+        expect(snapshot).toEqual({ scrollTop: 0, atBottom: true });
+        expect(composerScrollRestore(snapshot, { scrollHeight: 80, clientHeight: 100 })).toBe(0);
+        expect(composerScrollRestore({ scrollTop: 60, atBottom: false }, { scrollHeight: 80, clientHeight: 80 })).toBe(0);
+    });
+
+    it('normalizes nonsense metrics to a safe 0 instead of leaking NaN', () => {
+        expect(
+            composerScrollCapture({ scrollTop: -5, scrollHeight: Number.NaN, clientHeight: Number.NaN })
+        ).toEqual({ scrollTop: 0, atBottom: true });
+        expect(
+            composerScrollRestore(
+                { scrollTop: 0, atBottom: false },
+                { scrollHeight: Number.NaN, clientHeight: Number.NaN }
+            )
+        ).toBe(0);
+        // No travel range (client taller than content) also reads as empty.
+        expect(
+            composerScrollRestore({ scrollTop: 30, atBottom: true }, { scrollHeight: 10, clientHeight: 40 })
+        ).toBe(0);
+    });
+});
+
+// The DOM half of the same contract: capture before `grow`, write after it. A plain
+// <div> with stubbed scroll metrics stands in for the contentEditable field because
+// jsdom has no layout; the callback itself clears `scrollTop` to mimic the browser's
+// clamp during the transient `height: auto` pass.
+describe('composerGrowPreservingScroll', () => {
+    const scrollField = (metrics: { scrollTop: number; scrollHeight: number; clientHeight: number }) => {
+        const element = document.createElement('div');
+        document.body.append(element);
+
+        let scrollTop = metrics.scrollTop;
+        const maxScroll = (): number => Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+        Object.defineProperty(element, 'scrollTop', {
+            configurable: true,
+            get: () => scrollTop,
+            set: (value: number) => {
+                scrollTop = Math.min(Math.max(0, value), maxScroll());
+            }
+        });
+        Object.defineProperty(element, 'scrollHeight', {
+            configurable: true,
+            get: () => metrics.scrollHeight
+        });
+        Object.defineProperty(element, 'clientHeight', {
+            configurable: true,
+            get: () => metrics.clientHeight
+        });
+
+        return {
+            element,
+            metrics,
+            read: (): number => scrollTop
+        };
+    };
+
+    it('restores a scrolled-up field after the grow callback clamps it to 0', () => {
+        const field = scrollField({ scrollTop: 80, scrollHeight: 400, clientHeight: 100 });
+
+        composerGrowPreservingScroll(field.element, () => {
+            // The browser's own clamp when `height: auto` removes the overflow.
+            field.element.scrollTop = 0;
+        });
+
+        expect(field.read()).toBe(80);
+        field.element.remove();
+    });
+
+    it('follows the new bottom when the field was pinned', () => {
+        const field = scrollField({ scrollTop: 300, scrollHeight: 400, clientHeight: 100 });
+
+        composerGrowPreservingScroll(field.element, () => {
+            field.element.scrollTop = 0;
+            // Content grew while the reader was pinned.
+            field.metrics.scrollHeight = 600;
+        });
+
+        expect(field.read()).toBe(500);
+        field.element.remove();
+    });
+
+    it('clamps to 0 when the grown box has no overflow left', () => {
+        const field = scrollField({ scrollTop: 80, scrollHeight: 400, clientHeight: 100 });
+
+        composerGrowPreservingScroll(field.element, () => {
+            field.element.scrollTop = 0;
+            // The field grew tall enough to fit every row.
+            field.metrics.clientHeight = 400;
+        });
+
+        expect(field.read()).toBe(0);
+        field.element.remove();
     });
 });

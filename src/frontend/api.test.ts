@@ -109,7 +109,7 @@ const info: ServiceInfo = {
         attachment_bytes: 4_194_304,
         total_attachment_bytes: 8_388_608,
         result_references: 16,
-        pending_actions: 4,
+        pending_actions: 10,
         steer_records: 64,
         created_tools: 32,
         tool_result_bytes: 262_144,

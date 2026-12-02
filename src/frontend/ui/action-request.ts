@@ -61,6 +61,12 @@ export type ActionRequestCardOptions = {
     // Sends the human choice. Undefined for a read-only card or when the page has no
     // routing callback; submission then reports a recoverable local error.
     onAnswer?: (choice: HarnessActionChoice) => Promise<void>;
+    // R2 (grouped actionRequest): reports every REAL state transition so the turn
+    // board can repaint the progress line of the group this card belongs to
+    // (`pending` -> `submitting` -> `answered`/`error`, and expiry). It is NOT
+    // invoked for the initial `pending` state — the board reads `card.state()`
+    // right after creating the card — and never twice for the same value.
+    onStateChange?: (state: ActionCardState) => void;
 };
 
 // Human-readable text for an answer. Option ids resolve to their label; an id
@@ -242,13 +248,24 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
             submit.textContent = state === 'submitting' ? 'Sending…' : 'Answer';
         };
 
+        // The ONE state writer: paint first (so an observer reading `dataset.state`
+        // agrees with the value it is told) and notify only on a real transition.
+        const applyState = (next: ActionCardState): void => {
+            const changed = state !== next;
+            state = next;
+            paint();
+            if (changed) options.onStateChange?.(state);
+        };
+
         const choose = (value: string): void => {
             if (state !== 'pending' && state !== 'error') return;
             selected = value;
             for (const radio of radios) radio.input.checked = radio.optionId === value;
-            if (state === 'error') state = 'pending';
             error.hidden = true;
-            paint();
+            // Selecting again after a failed submit is the failure-recovery
+            // transition (`error` -> `pending`); selecting while pending keeps the
+            // same state and only repaints the controls.
+            applyState(state === 'error' ? 'pending' : state);
         };
 
         for (const radio of radios) {
@@ -268,9 +285,10 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
                 selected = '__custom';
                 for (const radio of radios) radio.input.checked = radio.optionId === '__custom';
             }
-            if (state === 'error') state = 'pending';
             error.hidden = true;
-            paint();
+            // Typing after a failed submit is the same `error` -> `pending` recovery;
+            // the ternary must see the ORIGINAL state, so it replaces the old assignment.
+            applyState(state === 'error' ? 'pending' : state);
         });
 
         const buildChoice = (): HarnessActionChoice | undefined => {
@@ -290,16 +308,14 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
             if (choice === undefined) return;
 
             if (options.onAnswer === undefined) {
-                state = 'error';
                 error.textContent = 'This page cannot send an answer; reload and try again.';
                 error.hidden = false;
-                paint();
+                applyState('error');
                 return;
             }
 
-            state = 'submitting';
             error.hidden = true;
-            paint();
+            applyState('submitting');
 
             void options
                 .onAnswer(choice)
@@ -308,28 +324,25 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
                     // is authoritative, including an automatic answer). Only a card
                     // still in flight is completed from the successful POST.
                     if (state !== 'submitting') return;
-                    state = 'answered';
                     status.textContent = `Answered: ${actionChoiceText(request, choice)}`;
-                    paint();
+                    applyState('answered');
                 })
                 .catch((cause: unknown) => {
                     // A turn/session expiry during the round trip is terminal; the
                     // failure must not reopen controls the board already disabled.
                     if (state !== 'submitting') return;
 
-                    state = 'error';
                     error.textContent = `Could not send the answer: ${
                         cause instanceof Error ? cause.message : String(cause)
                     }`;
                     error.hidden = false;
                     // Keep the user's choice/text; only the status line changes.
-                    paint();
+                    applyState('error');
                 });
         });
 
         // --- authoritative updates ---------------------------------------
         const setAnswer = (answer: HarnessActionAnswer): void => {
-            state = 'answered';
             // C2/R4: a human answer retires the owner-fork note (see `ownerForkNote`).
             if (answer.source === 'owner') clearOwnerForkNote();
             selected =
@@ -341,15 +354,14 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
             const prefix = answer.source === 'auto' ? 'Auto-answered' : 'Answered';
             status.textContent = `${prefix}: ${actionChoiceText(request, answer.choice)}`;
             error.hidden = true;
-            paint();
+            applyState('answered');
         };
 
         const setExpired = (reason: string): void => {
             if (state === 'answered') return;
-            state = 'expired';
             status.textContent = reason;
             error.hidden = true;
-            paint();
+            applyState('expired');
         };
 
         const applyInitial = (): void => {
@@ -390,20 +402,26 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
         root.dataset.state = state;
     };
 
+    // Same contract as the interactive branch: notify only a REAL transition.
+    const applyState = (next: ActionCardState): void => {
+        const changed = state !== next;
+        state = next;
+        paint();
+        if (changed) options.onStateChange?.(state);
+    };
+
     const setAnswer = (answer: HarnessActionAnswer): void => {
-        state = 'answered';
         // C2/R4: a human answer retires the owner-fork note (see `ownerForkNote`).
         if (answer.source === 'owner') clearOwnerForkNote();
         const prefix = answer.source === 'auto' ? 'Auto-answered' : 'Answered';
         status.textContent = `${prefix}: ${actionChoiceText(request, answer.choice)}`;
-        paint();
+        applyState('answered');
     };
 
     const setExpired = (reason: string): void => {
         if (state === 'answered') return;
-        state = 'expired';
         status.textContent = reason;
-        paint();
+        applyState('expired');
     };
 
     if (options.answer !== undefined) setAnswer(options.answer);

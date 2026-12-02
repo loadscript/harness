@@ -5435,6 +5435,21 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // frame must not leave a question looking pending: a late request consumes
         // the stored answer instead of rendering actionable controls.
         const actionAnswers = new Map<string, HarnessActionAnswer>();
+        // R1/R2 grouped actionRequest: one `.action-group` per (invocation, callId).
+        // A grouped call emits N per-question `action_request` frames that share a
+        // `callId`, so the wire stays single-question while this registry gives the UI
+        // one visible block with a progress line. Cards are group MEMBERS by DOM
+        // containment; the record only owns the wrapper/header/progress nodes and the
+        // identity the repaint path needs. A callId-less frame falls back to its
+        // requestId (a group of one, whose chrome stays hidden — the original
+        // single-question UX).
+        type ActionGroup = {
+            callId: string | undefined;
+            element: HTMLElement;
+            header: HTMLElement;
+            progress: HTMLElement;
+        };
+        const actionGroups = new Map<string, ActionGroup>();
 
         // (T4) Which section's composition line THIS tile prints, read at paint time
         // straight off the wire section the entry was last painted from
@@ -7896,12 +7911,179 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             }
         };
 
+        // Registry key for one actionRequest CALL inside one invocation flow. The
+        // invocation key is part of it because a callId is only meaningful inside the
+        // agent that emitted it; the fallback (no callId on the frame) is the request
+        // id, which yields a one-member group rather than merging unrelated questions.
+        const actionGroupKeyOf = (
+            entryKey: string,
+            callId: string | undefined,
+            requestId: string
+        ): string => `${entryKey}\u0000${callId === undefined ? `request:${requestId}` : `call:${callId}`}`;
+
+        // Member cards are direct `.action-request` children of the wrapper. DOM
+        // containment is the single membership source, so a card destroyed/removed by
+        // the compiled drop path (`dropCompiledHandle`) leaves the tally immediately.
+        const actionGroupMembers = (group: ActionGroup): HTMLElement[] =>
+            [...group.element.children].filter(
+                (child): child is HTMLElement =>
+                    child instanceof HTMLElement && child.classList.contains('action-request')
+            );
+
+        // R2 exact progress copy. `expired` and `error` are deliberately NOT answers:
+        // `expired` is terminal without an answer, `error` is a failed send the reader
+        // can still retry, so both stay outside `answered`. An expired member is called
+        // out instead of being dropped from the count, which is what keeps "All N
+        // questions answered" from lying after a turn died with an open question.
+        const actionGroupProgressText = (group: ActionGroup): string => {
+            const members = actionGroupMembers(group);
+            const total = members.length;
+            if (total === 0) return '';
+
+            let answered = 0;
+            let expired = 0;
+            for (const member of members) {
+                if (member.dataset.state === 'answered') answered += 1;
+                else if (member.dataset.state === 'expired') expired += 1;
+            }
+            const remaining = total - answered - expired;
+
+            if (answered === total) return `All ${total} questions answered`;
+            if (expired > 0) {
+                return `${answered} of ${total} answered — some questions expired before they were answered`;
+            }
+            if (answered === 0) return `0 of ${total} answered — answer all to continue`;
+            if (remaining === 1) return `${answered} of ${total} answered — 1 remaining`;
+
+            return `${answered} of ${total} answered — ${remaining} remaining`;
+        };
+
+        // Paint the wrapper's chrome from its members. The header (and therefore the
+        // progress line) is hidden while fewer than two questions share the call, so a
+        // single-question request looks exactly as it did before grouping (R3).
+        const syncActionGroup = (group: ActionGroup): void => {
+            const members = actionGroupMembers(group);
+            const lean = members.length < 2;
+
+            group.header.hidden = lean;
+            group.element.dataset.multi = lean ? 'false' : 'true';
+            group.element.dataset.count = String(members.length);
+            // `complete` is a MULTI-group fact: a lone question keeps no chrome at
+            // all, so it must not advertise a group completion either.
+            group.element.dataset.complete =
+                !lean && members.every((member) => member.dataset.state === 'answered')
+                    ? 'true'
+                    : 'false';
+            // The progress line is hidden with the header for a group of one; an
+            // empty text (rather than "0 of 1") keeps the hidden subtree honest.
+            group.progress.textContent = lean ? '' : actionGroupProgressText(group);
+        };
+
+        // Build (or rebuild) the owned wrapper. Rebuilding on a detached element is
+        // deliberate: after `renderCompiledSection`'s `flow.replaceChildren()` the old
+        // wrapper still holds its members in the PREVIOUS DOM order, while the repaint
+        // re-mounts them in compiled node order. A fresh wrapper makes that order the
+        // only order, and the registry record (plus every card's `onStateChange`
+        // closure) keeps pointing at the same object.
+        const buildActionGroupParts = (
+            callId: string | undefined
+        ): Pick<ActionGroup, 'element' | 'header' | 'progress'> => {
+            const element = el('div', 'action-group');
+            element.dataset.count = '0';
+            element.dataset.multi = 'false';
+            if (callId !== undefined) element.dataset.callId = callId;
+            // A wrapper is an accessible group so assistive tech reads the member
+            // questions as one ask, matching the visible "answer all" instruction.
+            element.setAttribute('role', 'group');
+
+            const header = el('div', 'action-group-header');
+            header.hidden = true;
+            const title = el('p', 'action-group-title', 'Answer all questions');
+            const progress = el('p', 'action-group-progress');
+            progress.setAttribute('role', 'status');
+            progress.setAttribute('aria-live', 'polite');
+            header.append(title, progress);
+            element.append(header);
+
+            return { element, header, progress };
+        };
+
+        // Find/create the group record for this mount. The wrapper itself is created
+        // by `attachActionGroup`, because creation is coupled to placement in the flow.
+        const actionGroupFor = (
+            entry: ThreadEntry,
+            requestId: string,
+            callId: string | undefined
+        ): ActionGroup => {
+            const key = actionGroupKeyOf(entry.key, callId, requestId);
+            const known = actionGroups.get(key);
+            if (known !== undefined) return known;
+
+            const group: ActionGroup = {
+                callId,
+                ...buildActionGroupParts(callId)
+            };
+            actionGroups.set(key, group);
+
+            return group;
+        };
+
+        // Put a group wrapper into its invocation's flow, before the pending line (the
+        // same seat cards used to take). A detached wrapper is rebuilt fresh first (see
+        // `buildActionGroupParts`). An attached wrapper is left exactly where it is:
+        // keeping the group at its FIRST member's position is what keeps a compiled
+        // `action_answer` notice from splitting the questions apart.
+        const attachActionGroup = (entry: ThreadEntry, group: ActionGroup): void => {
+            if (group.element.isConnected) return;
+
+            Object.assign(group, buildActionGroupParts(group.callId));
+            entry.section.flow.append(group.element);
+            if (entry.section.pending !== undefined) entry.section.flow.append(entry.section.pending);
+        };
+
+        // The registry record owning a card element, if any. `closest` walks detached
+        // parent chains too, which matters because a repaint probes cards after
+        // `flow.replaceChildren()` detached the whole tree.
+        const actionGroupOwning = (cardElement: HTMLElement): ActionGroup | undefined => {
+            const wrapper = cardElement.closest('.action-group');
+            if (!(wrapper instanceof HTMLElement)) return undefined;
+
+            for (const candidate of actionGroups.values()) {
+                if (candidate.element === wrapper) return candidate;
+            }
+
+            return undefined;
+        };
+
+        // Move a card into the group that must own it and repaint that group. The
+        // normal paths pass the group the card already lives in (a no-op append is
+        // skipped), while the first mount after a wrapper rebuild has no parent yet.
+        const moveActionCardIntoGroup = (group: ActionGroup, cardElement: HTMLElement): void => {
+            const owner = actionGroupOwning(cardElement);
+            if (owner === group) {
+                if (cardElement.parentElement !== group.element) group.element.append(cardElement);
+                return;
+            }
+
+            if (owner !== undefined) {
+                owner.element.removeChild(cardElement);
+                syncActionGroup(owner);
+                // An emptied wrapper must not leave a blank row in the flow. The record
+                // stays registered, so a card bound to it still has a live node if the
+                // projection ever mounts it here again.
+                if (actionGroupMembers(owner).length === 0) owner.element.remove();
+            }
+
+            group.element.append(cardElement);
+        };
+
         // Create/register one card. `request` is already parsed by the contract
         // guard, so the card never sees a partially-malformed payload.
         const mountActionCard = (
             entry: ThreadEntry,
             request: HarnessActionRequest,
-            recorded: ActionCardRecord = {}
+            recorded: ActionCardRecord = {},
+            callId?: string
         ): ActionRequestCard => {
             const existing = actionCards.get(request.requestId);
             if (existing !== undefined) {
@@ -7910,10 +8092,16 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // is no longer in the document is NOT "mounted": re-attach the SAME card
                 // (its submitting/answered/expired state is live and must survive) instead
                 // of leaving the question row absent while its state stays registered.
-                if (existing.element.isConnected === false) {
-                    entry.section.flow.append(existing.element);
-                    if (entry.section.pending !== undefined) entry.section.flow.append(entry.section.pending);
-                }
+                //
+                // R1/R2: re-attach it INTO its group, never directly into the flow. The
+                // group the card already belongs to wins over the freshly computed key:
+                // its `onStateChange` closure is bound to that record, so moving it to a
+                // different one would leave the progress line of its new home stale.
+                const owner = actionGroupOwning(existing.element);
+                const group = owner ?? actionGroupFor(entry, request.requestId, callId);
+                attachActionGroup(entry, group);
+                moveActionCardIntoGroup(group, existing.element);
+                syncActionGroup(group);
 
                 return existing;
             }
@@ -7926,10 +8114,19 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // C2/R4/R5: the step's own recorded answer outranks the per-tile cache; the
             // card is created already ANSWERED rather than repaired afterwards.
             const stored = recorded.answer ?? actionAnswers.get(request.requestId);
+            // R1/R2: the wrapper exists BEFORE the card so the card's `onStateChange`
+            // (which fires during construction when a recorded answer/expiry is passed)
+            // always has a live group record to repaint.
+            const group = actionGroupFor(entry, request.requestId, callId);
+            attachActionGroup(entry, group);
             const card = createActionRequestCard({
                 request,
                 interactive,
                 forkAnswered,
+                // R2: every real card transition repaints this group's progress. The
+                // closure is bound to the group record, which survives wrapper rebuilds
+                // (`attachActionGroup` keeps the same object).
+                onStateChange: () => syncActionGroup(group),
                 ...(stored === undefined ? {} : { answer: stored }),
                 ...(interactive
                     ? {
@@ -7966,8 +8163,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                     : {})
             });
 
-            entry.section.flow.append(card.element);
-            if (entry.section.pending !== undefined) entry.section.flow.append(entry.section.pending);
+            moveActionCardIntoGroup(group, card.element);
+            syncActionGroup(group);
             actionCards.set(request.requestId, card);
             // C2/R6 (Bug 3): a compiled step may name the request by `step.callId` or
             // `step.id` when its `action` summary carries no `requestId`, and a
@@ -8640,6 +8837,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             }
             actionCards.clear();
             actionAnswers.clear();
+            // R1/R2: the wrappers were just detached with the flow; the registry must
+            // not hand a stale group (and its dead header/progress closures) to the
+            // rebuilt projection.
+            actionGroups.clear();
             flow.replaceChildren();
             // T7: nothing outside `.tile-flow` belongs to a section any more — the block's
             // single Collapse chevron lives in the section's own footer row, inside this
@@ -10390,10 +10591,17 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 (id) => id.length > 0 && id !== canonicalId
             );
 
-            const card = mountActionCard(entry, request, {
-                ...(recordedAnswer === undefined ? {} : { answer: recordedAnswer }),
-                aliasIds
-            });
+            const card = mountActionCard(
+                entry,
+                request,
+                {
+                    ...(recordedAnswer === undefined ? {} : { answer: recordedAnswer }),
+                    aliasIds
+                },
+                // R1/R4: the compiled step carries the same callId the raw event did,
+                // so the live and replayed paths land in the SAME group.
+                step.callId
+            );
 
             // One lazy read per step, and only when the card has no real choices.
             if (action === undefined && supplied === undefined && !hydratedAttempts.has(hydratedKey)) {
@@ -10420,8 +10628,18 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                             // step guessed; a leftover alias would hand the destroyed
                             // card back to the next answer frame.
                             unregisterActionCard(provisional);
+                            // R2: capture the group before destroy detaches the card,
+                            // then repaint/detach the wrapper if this was its last
+                            // member. The record itself stays registered for a remount.
+                            const groupOwner = actionGroupOwning(provisional.element);
                             provisional.destroy();
                             provisional.element.remove();
+                            if (groupOwner !== undefined) {
+                                syncActionGroup(groupOwner);
+                                if (actionGroupMembers(groupOwner).length === 0) {
+                                    groupOwner.element.remove();
+                                }
+                            }
                         }
 
                         return true;
@@ -10610,8 +10828,16 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             }
 
             if (handle.kind === 'action') {
+                // The owner is captured BEFORE destroy/remove: `actionGroupOwning`
+                // walks the parent chain, which is gone once the card leaves.
+                const owner = actionGroupOwning(handle.card.element);
                 handle.card.destroy();
-                handle.card.element.remove();
+                if (owner !== undefined) {
+                    // R2: the group tally follows the card out, and an emptied
+                    // wrapper leaves the flow with it.
+                    syncActionGroup(owner);
+                    if (actionGroupMembers(owner).length === 0) owner.element.remove();
+                }
 
                 return;
             }
@@ -12051,7 +12277,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                     if (frame === undefined) break;
 
                     const entry = route();
-                    mountActionCard(entry, frame.request);
+                    // R1: `frame.callId` is the identity of ONE actionRequest call.
+                    // A grouped call emits N per-question frames that share it, so the
+                    // board can group them without any wire change.
+                    mountActionCard(entry, frame.request, {}, frame.callId);
                     break;
                 }
 
@@ -12293,6 +12522,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 forgetAnswerCard(requestId);
             }
             actionCards.clear();
+            // R1/R2: a destroyed tile owns no groups; the wrappers go with its DOM.
+            actionGroups.clear();
 
             // T11 (R7/R8) / T19 (R17): every context bar this tile owns goes here — the turn's
             // OWN strip in the tile body, plus one strip per delegated card that still exists.

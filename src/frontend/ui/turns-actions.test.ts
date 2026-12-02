@@ -285,6 +285,210 @@ describe('action cards in the turn board', () => {
     });
 });
 
+describe('grouped actionRequest cards (R1/R2)', () => {
+    // Direct card children of a group wrapper, in DOM order. The wrapper is the
+    // membership source, so this is exactly what a reader sees as one ask.
+    const groupCards = (group: HTMLElement): HTMLElement[] =>
+        [...group.children].filter(
+            (child): child is HTMLElement =>
+                child instanceof HTMLElement && child.classList.contains('action-request')
+        );
+    const progressOf = (group: HTMLElement): string =>
+        group.querySelector('.action-group-progress')?.textContent ?? '';
+
+    it('renders requests sharing a callId as one group with answer-all progress', () => {
+        const board = mount();
+        board.bindSession('s1');
+        const turn = board.begin('tasks');
+        startRoot(turn);
+
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-1', question: 'First?' }) }));
+        const group = turn.element.querySelector<HTMLElement>('.action-group') as HTMLElement;
+        expect(group.dataset.callId).toBe('call-1');
+        expect(group.dataset.multi).toBe('false');
+        expect(group.dataset.count).toBe('1');
+        // R3: one question is still the plain card — no header, no progress text.
+        expect(group.querySelector<HTMLElement>('.action-group-header')?.hidden).toBe(true);
+        expect(progressOf(group)).toBe('');
+
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-2', question: 'Second?' }) }));
+
+        expect(turn.element.querySelectorAll('.action-group')).toHaveLength(1);
+        const cards = groupCards(group);
+        expect(cards.map((card) => card.dataset.requestId)).toEqual(['req-1', 'req-2']);
+        expect(cards.map((card) => card.querySelector('.action-question')?.textContent)).toEqual([
+            'First?',
+            'Second?'
+        ]);
+        expect(group.dataset.multi).toBe('true');
+        expect(group.dataset.count).toBe('2');
+        expect(group.querySelector<HTMLElement>('.action-group-header')?.hidden).toBe(false);
+        expect(group.querySelector('.action-group-title')?.textContent).toBe('Answer all questions');
+        expect(progressOf(group)).toBe('0 of 2 answered — answer all to continue');
+
+        turn.apply(
+            answerEvent({
+                requestId: 'req-1',
+                choice: { kind: 'option', optionId: 'a' },
+                source: 'owner'
+            })
+        );
+        expect(progressOf(group)).toBe('1 of 2 answered — 1 remaining');
+        expect(group.dataset.complete).toBe('false');
+
+        turn.apply(
+            answerEvent({
+                requestId: 'req-2',
+                choice: { kind: 'option', optionId: 'b' },
+                source: 'owner'
+            })
+        );
+        expect(progressOf(group)).toBe('All 2 questions answered');
+        expect(group.dataset.complete).toBe('true');
+    });
+
+    it('keeps different callIds in separate groups', () => {
+        const board = mount();
+        const turn = board.begin('tasks');
+        startRoot(turn);
+
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-1' }) }));
+        turn.apply(
+            requestEvent({
+                callId: 'call-2',
+                request: actionRequest({ requestId: 'req-2' })
+            })
+        );
+
+        const groups = [...turn.element.querySelectorAll<HTMLElement>('.action-group')];
+        expect(groups.map((group) => group.dataset.callId)).toEqual(['call-1', 'call-2']);
+        expect(groups.map((group) => group.dataset.multi)).toEqual(['false', 'false']);
+        expect(groups.map((group) => groupCards(group).map((card) => card.dataset.requestId))).toEqual([
+            ['req-1'],
+            ['req-2']
+        ]);
+    });
+
+    it('reports an expired member honestly instead of counting it answered', () => {
+        const board = mount();
+        const turn = board.begin('tasks');
+        startRoot(turn);
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-1' }) }));
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-2' }) }));
+        turn.apply(
+            answerEvent({
+                requestId: 'req-1',
+                choice: { kind: 'option', optionId: 'a' },
+                source: 'owner'
+            })
+        );
+
+        // A settled turn cannot accept the open question any more.
+        turn.setState('done');
+
+        const group = turn.element.querySelector<HTMLElement>('.action-group') as HTMLElement;
+        expect(groupCards(group).map((card) => card.dataset.state)).toEqual(['answered', 'expired']);
+        expect(progressOf(group)).toBe(
+            '1 of 2 answered — some questions expired before they were answered'
+        );
+        expect(group.dataset.complete).toBe('false');
+    });
+
+    it('expires every member on a session switch without calling them answered', () => {
+        const board = mount();
+        board.bindSession('s1');
+        const turn = board.begin('tasks');
+        startRoot(turn);
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-1' }) }));
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-2' }) }));
+
+        board.bindSession('s2');
+
+        const group = turn.element.querySelector<HTMLElement>('.action-group') as HTMLElement;
+        expect(groupCards(group).map((card) => card.dataset.state)).toEqual(['expired', 'expired']);
+        expect(progressOf(group)).toBe(
+            '0 of 2 answered — some questions expired before they were answered'
+        );
+        expect(group.dataset.complete).toBe('false');
+    });
+
+    it('does not count a submitting or failed card as answered', async () => {
+        const board = createTurnBoard({
+            answerAction: async () => {
+                throw new Error('offline');
+            }
+        });
+        document.body.replaceChildren(board.element);
+        const turn = board.begin('tasks');
+        startRoot(turn);
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-1' }) }));
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-2' }) }));
+
+        const group = turn.element.querySelector<HTMLElement>('.action-group') as HTMLElement;
+        const first = groupCards(group)[0];
+        first.querySelector<HTMLInputElement>('input[value="b"]')?.click();
+        first.querySelector<HTMLButtonElement>('.action-submit')?.click();
+
+        expect(first.dataset.state).toBe('submitting');
+        expect(progressOf(group)).toBe('0 of 2 answered — answer all to continue');
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(first.dataset.state).toBe('error');
+        // A failed send is still an unanswered question, not a silent answer.
+        expect(progressOf(group)).toBe('0 of 2 answered — answer all to continue');
+        expect(group.dataset.complete).toBe('false');
+    });
+
+    it('groups replayed raw events from an adopted record', () => {
+        const board = mount();
+        board.bindSession('s1');
+        const turn = board.adopt(
+            serverTurn({
+                status: 'running',
+                events: [
+                    requestEvent({ request: actionRequest({ requestId: 'req-1' }) }),
+                    requestEvent({ request: actionRequest({ requestId: 'req-2' }) })
+                ]
+            })
+        );
+
+        const group = turn.element.querySelector<HTMLElement>('.action-group') as HTMLElement;
+        expect(group.dataset.callId).toBe('call-1');
+        expect(groupCards(group).map((card) => card.dataset.requestId)).toEqual(['req-1', 'req-2']);
+        expect(progressOf(group)).toBe('0 of 2 answered — answer all to continue');
+    });
+
+    it('adopts answers that arrive before their grouped requests', () => {
+        const board = mount();
+        const turn = board.begin('tasks');
+        startRoot(turn);
+
+        // Reordered replay: both records precede both requests.
+        turn.apply(
+            answerEvent({
+                requestId: 'req-1',
+                choice: { kind: 'option', optionId: 'a' },
+                source: 'owner'
+            })
+        );
+        turn.apply(
+            answerEvent({
+                requestId: 'req-2',
+                choice: { kind: 'option', optionId: 'b' },
+                source: 'owner'
+            })
+        );
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-1', question: 'First?' }) }));
+        turn.apply(requestEvent({ request: actionRequest({ requestId: 'req-2', question: 'Second?' }) }));
+
+        const group = turn.element.querySelector<HTMLElement>('.action-group') as HTMLElement;
+        expect(groupCards(group).map((card) => card.dataset.state)).toEqual(['answered', 'answered']);
+        expect(progressOf(group)).toBe('All 2 questions answered');
+        expect(group.dataset.complete).toBe('true');
+    });
+});
+
 describe('fork / autoanswer branch rows', () => {
     it('renders a fork as a nested block with a short kind tag and settles on branch_end', () => {
         const board = mount();
