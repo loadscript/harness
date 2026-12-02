@@ -385,6 +385,13 @@ export type TurnHandle = {
     // frames are not written back here, so the shell snapshot remains the richer
     // source whenever it exists.
     source: () => SessionTurn | undefined;
+    // R-UI-1 (C2): the recorded order of this exchange inside its conversation
+    // (`TurnSummary.index`, which the compact row and the raw record both carry). The
+    // board's retirement rule names the NEWEST exchange from this figure, never from
+    // its DOM position: a late-adopted row is appended at the tail and would otherwise
+    // demote the actual newest exchange. Undefined only while the tile is an optimistic
+    // prompt with neither record yet, where the board's stable DOM fallback applies.
+    recordedIndex: () => number | undefined;
     // Render every pending incremental update immediately. Called when a turn
     // settles so the final text is never one frame behind the status.
     flush: () => void;
@@ -484,6 +491,15 @@ export type TurnHandle = {
     // that are already painted (see `syncCompiledDisplay`).
     syncDisplay: (display: TurnDisplay) => void;
     applyOps: (ops: readonly TurnDisplayOp[], display?: TurnDisplay) => void;
+    // R-UI-1 (2026-12-02): the board retires an exchange when a NEWER exchange of
+    // the same conversation joins its host. `true` destroys this tile's settled
+    // (`answered`/`expired`) action cards and its `answer`-tone notices: they are
+    // live-question surfaces, not history, and the server record is untouched.
+    // Pending/submitting/error cards stay because they are still actionable or
+    // recoverable. `false` only clears the state; the next full `renderDisplay`
+    // repaints the settled surfaces (paint-time guards read the row marker, not
+    // this flag). The board owns the marker and calls this from `placeTurn`.
+    setExchangeRetired: (retired: boolean) => void;
     // True once this tile is driven by the display wire, i.e. the raw event fold is
     // not in play for it (the default browser path always sets this; a compatibility
     // embedding that still folds never does).
@@ -546,27 +562,54 @@ export type AnswerActionInput = {
     sessionId?: string;
 };
 
+// R-UI-1 (C1): the richer answer of the ONE lazy step-detail read. `request` is the
+// original contract (the verbatim `action_request`), and `answer` is the recorded
+// `action_answer` the same detail document carries (`StepDetailPayload.answer`,
+// ../view-detail.ts). Truthful absence: a step that never settled (or an expired
+// question) reports no answer, and the card then keeps the server-stated expiry path.
+export type ActionRequestHydration = {
+    request: HarnessActionRequest;
+    answer?: HarnessActionAnswer;
+};
+
+// Normalize the two accepted lazy-read shapes without inventing anything: a plain
+// `HarnessActionRequest` has no `request` property, the hydration object does, so the
+// `in` test is exact and neither shape is guessed from field values.
+const actionHydrationOf = (
+    value: HarnessActionRequest | ActionRequestHydration
+): ActionRequestHydration => ('request' in value ? value : { request: value });
+
 export type TurnBoardOptions = {
     empty?: HTMLElement;
     // Sends one human answer to the harness server. Omitted in standalone tests and
     // on a page with no wiring; the card then reports a recoverable local error.
     answerAction?: (input: AnswerActionInput) => Promise<void>;
-    // T21 (5): an owner question as the COMPACT wire sees it. The canonical
-    // `DisplayStep` publishes no `action` payload (its required set is
-    // kind/id/turnId/sectionId/name/state, harness.swagger.yaml L6253), so the card's
-    // REAL choices come from one of two authoritative sources, never a fake default:
-    //   - `actionRequestFor` answers synchronously from the session's pending actions
+    // T21 (5): an owner question as the COMPACT wire sees it. The spec's `DisplayStep`
+    // declares no `action` payload, but the display route transports the projector's
+    // record verbatim, so a real step CAN carry it (`../display-project.ts` now copies
+    // it). The card's REAL choices therefore come from one of three authoritative
+    // sources, never a fake default:
+    //   - the step's inline `action` summary (request + recorded answer + expiry);
+    //   - `actionRequestFor`, answering synchronously from the session's pending actions
     //     (`PendingAction.request` — the exact recorded request the answer route
     //     validates a choice against);
-    //   - `loadActionRequest` fills a settled/historical card from its verbatim
-    //     `action_request` opening event on the step detail route.
-    // A step with neither source renders the question line the row does carry plus a
+    //   - `loadActionRequest`, filling a settled/historical card from its verbatim
+    //     `action_request` opening event (and its `action_answer`, when recorded) on the
+    //     step detail route.
+    // A step with none of them renders the question line the row does carry plus a
     // stated "choices unavailable — open the details" note, and the answer control is
     // disabled rather than offering an empty option list.
     actionRequestFor?: (step: DisplayStep) => HarnessActionRequest | undefined;
     // Repaint request after a lazy action read landed (T21 (5)).
     onActionHydrated?: (turnId: string) => void;
-    loadActionRequest?: (step: DisplayStep) => Promise<HarnessActionRequest | undefined>;
+    // One lazy read for a step with no inline summary. The plain request return is the
+    // original contract; the richer `ActionRequestHydration` is how the same read also
+    // reports the RECORDED ANSWER, so a settled question in the newest exchange mounts
+    // `answered` (R-UI-1/C1) instead of showing the turn's expiry sentence until the
+    // next repaint. A producer that has no answer simply omits the field.
+    loadActionRequest?: (
+        step: DisplayStep
+    ) => Promise<HarnessActionRequest | ActionRequestHydration | undefined>;
     // Reads a bounded window of one LOCAL RELATIVE file for the R11 preview dialog.
     // Injected by the app shell (main.ts -> `callTool('read', ...)`) so the UI
     // layer owns no network code. Omitted in standalone use: clicking a file link
@@ -2440,6 +2483,13 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // request, and then painted as if nothing had arrived. Turn and step ids are server
     // minted and stable for the board's lifetime, which is the lifetime of the cache.
     const hydratedRequests = new Map<string, HarnessActionRequest>();
+    // R-UI-1 (C1): the recorded ANSWER the same lazy read carried, keyed like the
+    // request above. A producer that omits the inline `action` summary (the shipped
+    // spec does) still yields the authoritative choice from the step detail route, so a
+    // settled question in the NEWEST exchange can mount `answered` instead of falling
+    // back to the "expired when the turn ended" sentence. Cleared with the request cache
+    // on a session switch (see `bindSession`).
+    const hydratedAnswers = new Map<string, HarnessActionAnswer>();
     const hydratedAttempts = new Set<string>();
 
     let expandedTurn: TurnHandle | undefined;
@@ -3552,6 +3602,11 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             if (row.parentElement !== exchange) exchange.append(row);
             delete row.dataset.childThread;
             row.dataset.threadExchange = threadId;
+            // R-UI-1: an exchange routed INSIDE a child card is no longer a direct
+            // exchange of a top-level conversation, so a stale "older" marker would
+            // suppress its settled surfaces with no newer sibling to justify it.
+            delete row.dataset.olderExchange;
+            turn.setExchangeRetired(false);
             orderRows(exchange);
             reorderBoard();
             // F5 deliberately NOT applied here: a routed exchange stays inside the SAME
@@ -3566,6 +3621,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             if (row.parentElement !== element) element.append(row);
             delete row.dataset.childThread;
             delete row.dataset.threadExchange;
+            // R-UI-1: a board-direct/legacy row has no newer exchange in a card.
+            delete row.dataset.olderExchange;
+            turn.setExchangeRetired(false);
         } else {
             if (row.parentElement !== host) host.append(row);
             delete row.dataset.threadExchange;
@@ -3577,8 +3635,15 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
             // A child CONVERSATION is visually nested in its owner, marking the row
             // so CSS can indent it without a generic `.thread-row` wrapper.
-            if (threadId !== undefined && hostId !== threadId) row.dataset.childThread = threadId;
-            else delete row.dataset.childThread;
+            if (threadId !== undefined && hostId !== threadId) {
+                row.dataset.childThread = threadId;
+                // R-UI-1 (C3): this row is a child continuation, not an owner exchange
+                // (`syncExchangeRetirement` skips it). A marker inherited from an earlier
+                // owner placement would suppress its surfaces with no newer sibling to
+                // justify it, so the marker is dropped in the same pass that states the kind.
+                delete row.dataset.olderExchange;
+                turn.setExchangeRetired(false);
+            } else delete row.dataset.childThread;
 
             // Keep the first exchange as the conversation header; later exchanges
             // are ordered messages of the SAME conversation (their repeated label
@@ -3587,6 +3652,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 (node): node is HTMLElement => node instanceof HTMLElement && node.classList.contains('turn-row')
             );
             grouped.forEach((node, index) => node.classList.toggle('is-continuation', index > 0));
+
+            // R-UI-1: a new exchange retires the older ones in this card; the tile
+            // prunes its settled question surfaces in the same pass.
+            syncExchangeRetirement(grouped);
 
             // The card owns the frame, so its identity tone follows the FIRST exchange.
             paintConversationAgent(host);
@@ -3656,6 +3725,109 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // board measurably slower.
     const cardHeads = new WeakMap<HTMLElement, HTMLElement>();
 
+    // R-UI-1 (2026-12-02): an exchange is RETIRED once a newer exchange of the same
+    // persistent conversation exists. Retirement is a render/retention rule, never
+    // history loss: the server events and `SessionTurn.events` stay intact, and the
+    // raw transcript/export surface does not read this marker.
+    //
+    // NEWEST IS THE RECORDED ORDER (C2) — EXCEPT FOR AN OPTIMISTIC ROW (C1).
+    // `rows` arrives in BOARD order (the `turns` array index `orderRows` installed), and a
+    // late adoption appends a row at the tail even when its recorded `TurnSummary.index`
+    // is older. Naming the tail "newest" then retired the ACTUAL newest exchange and
+    // destroyed its settled card, so the recorded `index` is the authority.
+    //
+    // BUT a row with no index yet, or the receipt sentinel `index: -1` (./view-api.ts:378),
+    // is UNKNOWN, not "older than index 0": it is the optimistic submit/receipt the reader
+    // just created (the production `begin` path, main.ts). Treating those as older marked
+    // the NEW row `data-older-exchange="true"` and left the PREVIOUS answered card + ANSWER
+    // notice on screen during the submit window — the exact reported symptom. The optimistic
+    // row therefore wins WHEREVER it sits (pass 3): a later upsert of an OLDER recorded turn
+    // appends at the tail and must not displace the submit. Only a conversation with NO
+    // optimistic row lets the max recorded index decide — which still keeps a late-adopted
+    // older-index row from stealing the newest position.
+    //
+    // The marker is the ONE authority every paint path consults (`turns.ts`
+    // `mountActionCard`, `paintCompiledAction`, `paintCompiledNotice` and
+    // `retireSettledSurfaces`), so a reload/repaint cannot bring a removed settled card
+    // or `answer` notice back.
+    //
+    // Scope (C3): only DIRECT OWNER exchanges. A child-conversation continuation that
+    // cannot find its child card is placed as a direct row of the owner host with
+    // `data-child-thread` set (`placeTurn`), but it is not an exchange of THIS
+    // conversation: it neither becomes "newest" nor is retired here.
+    const exchangeRecordedIndexOf = (row: HTMLElement): number | undefined =>
+        turns.find((candidate) => candidate.element.parentElement === row)?.recordedIndex();
+
+    // A REAL recorded index: a finite, non-negative turn ordinal. Anything else is an
+    // UNKNOWN/OPTIMISTIC row: `undefined` (a `begin` draft has no server record yet),
+    // the receipt sentinel `-1` (./view-api.ts:378), or another non-finite value.
+    // Unknown rows never order anything and never lose to a recorded ordinal.
+    const isRecordedExchangeIndex = (value: number | undefined): value is number =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+    const newestExchangeOf = (rows: readonly HTMLElement[]): HTMLElement => {
+        // THE OPTIMISTIC ROW WINS WHEREVER IT SITS (C1, pass 3). `begin` creates a row
+        // with no recorded index, and a later `turn.upsert`/`upsertView` for an OLDER
+        // recorded turn appends at the DOM tail with a real index. Looking only at the
+        // tail let that older row win (max-index), retired the submit the reader just
+        // made, and restored the previous answered card — the reported symptom again.
+        // So first collect the optimistic rows; the LAST one is the newest submit. Only
+        // when the conversation has NO optimistic row does the max recorded index decide
+        // (which is what keeps a late-adopted older-index row from demoting the true
+        // newest).
+        let optimistic: HTMLElement | undefined;
+        for (const row of rows) {
+            if (isRecordedExchangeIndex(exchangeRecordedIndexOf(row))) continue;
+
+            optimistic = row;
+        }
+
+        if (optimistic !== undefined) return optimistic;
+
+        // No optimistic row: the recorded order is the authority. The tail is a stable
+        // fallback for a row set whose indices cannot order it (an empty fixture).
+        let newest = rows[rows.length - 1] as HTMLElement;
+        let newestIndex: number | undefined;
+
+        for (const row of rows) {
+            const index = exchangeRecordedIndexOf(row);
+            if (!isRecordedExchangeIndex(index)) continue;
+
+            // `>=` keeps the LATER row on equal indices, i.e. the same stable rule the
+            // board order uses.
+            if (newestIndex === undefined || index >= newestIndex) {
+                newest = row;
+                newestIndex = index;
+            }
+        }
+
+        return newest;
+    };
+
+    const syncExchangeRetirement = (rows: readonly HTMLElement[]): void => {
+        // C3: a child continuation's row is not an owner exchange (see the scope note).
+        const exchanges = rows.filter((row) => row.dataset.childThread === undefined);
+        if (exchanges.length === 0) return;
+
+        const newest = newestExchangeOf(exchanges);
+        for (const row of exchanges) {
+            const retired = row !== newest;
+            const marked = row.dataset.olderExchange === 'true';
+            if (retired === marked) continue;
+
+            // The tile owns its registries, so the board only states the fact; the
+            // `setExchangeRetired` call is where cards are destroyed AND unregistered.
+            if (retired) {
+                row.dataset.olderExchange = 'true';
+            } else {
+                delete row.dataset.olderExchange;
+            }
+
+            const turn = turns.find((candidate) => candidate.element.parentElement === row);
+            turn?.setExchangeRetired(retired);
+        }
+    };
+
     // Restore deterministic top-level order: first appearance of each conversation
     // in recorded turn order, then legacy standalone rows, then notices. The focus
     // panel stays first because it is prepended and never moved by this pass.
@@ -3711,6 +3883,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             }
 
             grouped.forEach((node, index) => node.classList.toggle('is-continuation', index > 0));
+            // R-UI-1: this pass is also where an exchange can become (or stop being)
+            // the newest — a row arriving, leaving, or moving into a child card.
+            syncExchangeRetirement(grouped);
             // The first exchange may have learned its agent AFTER the placement that
             // painted the card (the start frame can arrive later), so repaint it here:
             // the card outline follows the conversation, not the `:root` fallback.
@@ -5696,13 +5871,11 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // A `done` with non-empty `pending` (a scheduler pause) never
                 // reaches this branch: the tile state stays `streaming`, so the
                 // question remains answerable while the run is paused on work.
-                const expiry =
-                    next === 'cancelled'
-                        ? 'This question expired when the turn was cancelled.'
-                        : next === 'error'
-                          ? 'This question expired when the turn failed.'
-                          : 'This question expired when the turn ended.';
-                for (const card of actionCards.values()) {
+                const expiry = settledExpiryReason();
+                // R-UI-1: retirement deletes entries during this loop (a retired
+                // exchange removes a card the same transition settled), so iterate a
+                // snapshot of the unique cards rather than the live map.
+                for (const card of new Set(actionCards.values())) {
                     const cardState = card.state();
                     if (cardState === 'answered' || cardState === 'expired') continue;
                     card.setExpired(expiry);
@@ -7886,6 +8059,23 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // answered by its immediate owner and renders read-only.
         const isSettledTurn = (): boolean => state === 'done' || state === 'error' || state === 'cancelled';
 
+        // R-UI-1: is THIS tile's exchange an older one in its conversation? The board
+        // sets the marker on the direct `.turn-row` (`syncExchangeRetirement`); the
+        // tile's element is the `.tile` directly inside that row (turns.ts:4543).
+        // Every paint path must consult this LIVE marker (not a remembered flag), so
+        // a row that becomes newest again repaints its settled surfaces.
+        const rowIsRetired = (): boolean => card.parentElement?.dataset.olderExchange === 'true';
+
+        // The sentence a settled turn uses for a question it never answered. The
+        // mount path and the terminal sweep both call this, so the card can never
+        // report a different reason for the same outcome (`setState` below).
+        const settledExpiryReason = (): string =>
+            state === 'cancelled'
+                ? 'This question expired when the turn was cancelled.'
+                : state === 'error'
+                  ? 'This question expired when the turn failed.'
+                  : 'This question expired when the turn ended.';
+
         // The recorded facts the caller already holds for this request (C2/R4/R5/R6).
         // The COMPILED plane knows the answer at mount time (`step.action.answered`),
         // while the raw event plane only learns it from the later `action_answer`
@@ -7893,6 +8083,11 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // card as expired and then silently missing its repair.
         type ActionCardRecord = {
             answer?: HarnessActionAnswer;
+            // R-UI-1 (C1): the STEP itself is settled (`state !== 'running'`), even when
+            // the inline `action` summary is absent and the turn is still running. A
+            // settled step can never be answered again, so the card is read-only and an
+            // older exchange may suppress it exactly like a recorded answer/expiry.
+            settledStep?: boolean;
             // Extra keys this card answers to. A provisional card is registered under
             // `step.callId`/`step.id` (see `paintCompiledAction`), so the answer may be
             // applied under either spelling.
@@ -8077,6 +8272,145 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             group.element.append(cardElement);
         };
 
+        // C5 (a11y, R-UI-1): a retired card can hold focus (a radio, the custom textarea,
+        // or the Answer button). Removing it otherwise drops focus to <body>, so the
+        // reader loses their place mid-form. Focus moves to the NEXT still-answerable
+        // question anywhere in the document (the card's own group members included),
+        // else to the page's composer — the one stable text surface. A standalone board
+        // embed has no composer; there is then nothing honest to move to.
+        //
+        // The boolean is captured BEFORE the card leaves the document: once removed, the
+        // browser has already reset `activeElement` to <body>, so a post-removal test
+        // could never say whether the retired subtree held it.
+        const handOffFocus = (heldFocus: boolean): void => {
+            if (!heldFocus) return;
+
+            for (const candidate of document.querySelectorAll<HTMLElement>('.action-request')) {
+                if (candidate.dataset.state !== 'pending') continue;
+
+                const control = candidate.querySelector<HTMLElement>(
+                    '.action-radio:not([disabled]), .action-custom-input:not([disabled]), .action-submit:not([disabled])'
+                );
+                if (control === null) continue;
+
+                control.focus();
+
+                return;
+            }
+
+            document.querySelector<HTMLElement>('.composer-input')?.focus();
+        };
+
+        // C5 (pass 2, R-UI-1): WHAT ACTION CONTROL had focus. A live card is REPAINTED by
+        // dropping its handle and mounting the equivalent card again (`step:set`, a sync, a
+        // full render that rebuilds the flow). That is not a removal: the reader is still on
+        // the same question, so focus must follow the equivalent control instead of jumping
+        // to another exchange's card (the measured regression) or falling to <body>.
+        // A REMOVAL/retirement has no equivalent control, so it hands off through
+        // `handOffFocus` as before.
+        type ActionFocusControl =
+            | { kind: 'radio'; value: string }
+            | { kind: 'custom' }
+            | { kind: 'submit' };
+
+        const actionFocusControlOf = (card: ActionRequestCard): ActionFocusControl | undefined => {
+            const active = document.activeElement;
+            if (!(active instanceof HTMLElement) || !card.element.contains(active)) return undefined;
+
+            const radio = active.closest<HTMLInputElement>('.action-radio');
+            if (radio !== null) return { kind: 'radio', value: radio.value };
+            if (active.classList.contains('action-custom-input')) return { kind: 'custom' };
+            if (active.classList.contains('action-submit')) return { kind: 'submit' };
+
+            return undefined;
+        };
+
+        const restoreActionFocus = (
+            card: ActionRequestCard,
+            control: ActionFocusControl | undefined
+        ): boolean => {
+            if (control === undefined || !card.element.isConnected) return false;
+
+            const root = card.element;
+            if (control.kind === 'radio') {
+                const match = [...root.querySelectorAll<HTMLInputElement>('.action-radio')].find(
+                    (candidate) => candidate.value === control.value
+                );
+                if (match === undefined || match.disabled) return false;
+
+                match.focus();
+
+                return true;
+            }
+
+            const target =
+                control.kind === 'custom'
+                    ? root.querySelector<HTMLTextAreaElement>('.action-custom-input')
+                    : root.querySelector<HTMLButtonElement>('.action-submit');
+            if (target === null || target.disabled) return false;
+
+            target.focus();
+
+            return true;
+        };
+
+        // One pending intent at a time (there is one `document.activeElement`). `stepKey` is
+        // the compiled handle key (`sectionKey\0nodeId`) of the step that owned the control,
+        // so a repaint of a DIFFERENT node can never steal the focus restoration.
+        let repaintActionFocus: { stepKey: string; control: ActionFocusControl } | undefined;
+
+        // The paint pass is over: an intent nobody claimed means the step that held focus is
+        // gone from the new DOM (removed, or now retired). Hand it to a survivor.
+        const flushActionFocusIntent = (): void => {
+            if (repaintActionFocus === undefined) return;
+
+            repaintActionFocus = undefined;
+            handOffFocus(true);
+        };
+
+        // R-UI-1: remove ONE settled action card for good. Unlike `dropCompiledHandle`
+        // (which destroys the DOM but deliberately keeps the card registered so a
+        // rebuild can re-attach the SAME live card), retirement is final for this
+        // exchange: the card leaves the document, BOTH registries (`actionCards`
+        // aliases and board-wide `answerCards`), the cached `actionAnswers` entry and
+        // the group record. Dropping the group record (not just its element) is what
+        // stops a later paint from handing the dead wrapper back to a new member.
+        const retireActionCard = (target: ActionRequestCard): void => {
+            const owner = actionGroupOwning(target.element);
+            const requestId = target.requestId;
+            // C5: captured before `destroy` detaches the focused control.
+            const heldFocus = target.element.contains(document.activeElement);
+
+            unregisterActionCard(target);
+            target.destroy();
+            actionAnswers.delete(requestId);
+            handOffFocus(heldFocus);
+
+            if (owner === undefined) return;
+
+            syncActionGroup(owner);
+            if (actionGroupMembers(owner).length > 0) return;
+
+            owner.element.remove();
+            for (const [key, candidate] of [...actionGroups]) {
+                if (candidate === owner) actionGroups.delete(key);
+            }
+        };
+
+        // R-UI-1: the late-answer boundary. A card that was pending when the next
+        // exchange began stays visible; the moment it settles (an authoritative
+        // `action_answer`, a successful submit, or the terminal sweep's expiry) it is
+        // removed from the now-retired exchange in THIS state transition, not on the
+        // next paint. `onStateChange` and `applyActionAnswer` are the two callers.
+        const retireSettledActionIfOld = (target: ActionRequestCard): void => {
+            if (!rowIsRetired()) return;
+
+            const current = target.state();
+            if (current !== 'answered' && current !== 'expired') return;
+
+            retireActionCard(target);
+        };
+
         // Create/register one card. `request` is already parsed by the contract
         // guard, so the card never sees a partially-malformed payload.
         const mountActionCard = (
@@ -8106,7 +8440,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 return existing;
             }
 
-            const interactive = entry.key === ROOT_KEY && !isSettledTurn();
+            const interactive = entry.key === ROOT_KEY && !isSettledTurn() && recorded.settledStep !== true;
             // C2/R4: provenance is WHICH flow asked the question, never whether the
             // turn settled. Only a child flow's question is answered by its owner fork,
             // so only that card may carry the owner-fork note.
@@ -8114,11 +8448,41 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // C2/R4/R5: the step's own recorded answer outranks the per-tile cache; the
             // card is created already ANSWERED rather than repaired afterwards.
             const stored = recorded.answer ?? actionAnswers.get(request.requestId);
+
+            // R-UI-1: never render a SETTLED card into an older exchange. This is the
+            // paint-time half of the retention rule (the board's `placeTurn` sweep is
+            // the other): a reload/hydration or a repaint must not resurrect a question
+            // the reader already answered (or that expired) before the next exchange.
+            // The card object is still returned for the callers' handle contract, but
+            // it is DETACHED, unregistered (both registries/`actionAnswers`) and creates
+            // no group DOM. A pending/submitting/error card is deliberately NOT
+            // suppressed: it is still actionable/recoverable in the older exchange.
+            if (
+                rowIsRetired() &&
+                (stored !== undefined || recorded.settledStep === true || isSettledTurn())
+            ) {
+                const suppressed = createActionRequestCard({
+                    request,
+                    interactive,
+                    forkAnswered,
+                    ...(stored === undefined ? {} : { answer: stored }),
+                    ...(stored === undefined && isSettledTurn()
+                        ? { expired: settledExpiryReason() }
+                        : {})
+                });
+                suppressed.destroy();
+
+                return suppressed;
+            }
+
             // R1/R2: the wrapper exists BEFORE the card so the card's `onStateChange`
             // (which fires during construction when a recorded answer/expiry is passed)
             // always has a live group record to repaint.
             const group = actionGroupFor(entry, request.requestId, callId);
             attachActionGroup(entry, group);
+            // The card is assigned right after construction; the transition closure
+            // checks it because `onStateChange` fires DURING construction too.
+            let mountedCard: ActionRequestCard | undefined;
             const card = createActionRequestCard({
                 request,
                 interactive,
@@ -8126,7 +8490,12 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // R2: every real card transition repaints this group's progress. The
                 // closure is bound to the group record, which survives wrapper rebuilds
                 // (`attachActionGroup` keeps the same object).
-                onStateChange: () => syncActionGroup(group),
+                // R-UI-1: a terminal transition in a retired exchange removes the card
+                // in THIS transition (late answer / terminal expiry), not on a repaint.
+                onStateChange: () => {
+                    syncActionGroup(group);
+                    if (mountedCard !== undefined) retireSettledActionIfOld(mountedCard);
+                },
                 ...(stored === undefined ? {} : { answer: stored }),
                 ...(interactive
                     ? {
@@ -8151,17 +8520,18 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // is the record, so the expiry line is never passed and the card opens
                 // in the answered state instead of depending on a later repair that can
                 // miss (the screenshot's "This question expired when the turn ended.").
-                ...(isSettledTurn() && stored === undefined
-                    ? {
-                          expired:
-                              state === 'cancelled'
-                                  ? 'This question expired when the turn was cancelled.'
-                                  : state === 'error'
-                                    ? 'This question expired when the turn failed.'
-                                    : 'This question expired when the turn ended.'
-                      }
-                    : {})
+                //
+                // R-UI-1 (C1): a settled STEP in a still-running turn is terminal too.
+                // Nothing claims the turn ended (it did not); the neutral line says only
+                // what the step state states, and the lazy/detail or inline record replaces
+                // it with the chosen answer as soon as either is known.
+                ...(stored === undefined && isSettledTurn()
+                    ? { expired: settledExpiryReason() }
+                    : stored === undefined && recorded.settledStep === true
+                      ? { expired: 'This question is no longer open.' }
+                      : {})
             });
+            mountedCard = card;
 
             moveActionCardIntoGroup(group, card.element);
             syncActionGroup(group);
@@ -8179,6 +8549,11 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 actionCards.set(aliasId, card);
             }
             rememberAnswerCard(card);
+            // R-UI-1: the card may have opened terminal (a recorded answer replayed
+            // into an exchange that was retired while this mount ran); its construction
+            // transition fired before `mountedCard` existed, so settle it here too.
+            retireSettledActionIfOld(card);
+
             return card;
         };
 
@@ -8931,10 +9306,83 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                   card: ActionRequestCard;
                   step: DisplayStep;
               }
+            // R-UI-1: a settled owner question in an OLDER exchange of a conversation
+            // owns no DOM at all. It is still a handle because the ops path addresses
+            // every node by id (`step:set`, `node:remove`, a section rebuild): the
+            // handle keeps the surface addressable while the retiral is in force. No
+            // card, no group, no tally — `paintCompiledAction` decides this from the
+            // LIVE row marker, so if the exchange becomes newest again a repaint mounts
+            // the real card.
+            | { kind: 'retired-action'; sectionId: string; entry: ThreadEntry; step: DisplayStep }
             | { kind: 'notice'; sectionId: string; entry: ThreadEntry; node: HTMLElement };
 
         const compiledSections = new Map<string, ThreadEntry>();
         const compiledHandles = new Map<string, CompiledHandle>();
+
+        // R-UI-1: the retiral sweep the board asks for when a newer exchange begins.
+        // Settled cards are destroyed through `retireActionCard` (both registries,
+        // `actionAnswers`, group record + empty wrapper). `answer`-tone notices are the
+        // compiled twin of that card ("answered · <choice>"); they leave with it and
+        // their handles are forgotten so a later ops frame cannot update a dead line.
+        // `wake`/`error`/`info`/`steer` notices are NOT question surfaces and stay.
+        const retireSettledSurfaces = (): void => {
+            for (const target of new Set(actionCards.values())) {
+                const current = target.state();
+                if (current !== 'answered' && current !== 'expired') continue;
+
+                retireActionCard(target);
+            }
+
+            // R-UI-1 (C1): a settled STEP is a settled surface even when the CARD never
+            // learned it. On a producer that omits the inline `action` summary the card
+            // opens read-only pending (the neutral "no longer open" line) and only the
+            // lazy read would make it `answered`; retirement is not allowed to wait for
+            // that read. The `action` handle carries the server's step state, so the
+            // sweep retires it now and keeps the step addressable as `retired-action`.
+            for (const [key, handle] of [...compiledHandles]) {
+                if (handle.kind === 'action' && handle.step.state !== 'running') {
+                    retireActionCard(handle.card);
+                    compiledHandles.set(key, {
+                        kind: 'retired-action',
+                        sectionId: handle.sectionId,
+                        entry: handle.entry,
+                        step: handle.step
+                    });
+
+                    continue;
+                }
+
+                if (handle.kind !== 'notice' || handle.node.dataset.tone !== 'answer') continue;
+
+                compiledHandles.delete(key);
+                handle.node.remove();
+            }
+        };
+
+        // R-UI-1: idempotent board boundary. The flag avoids re-walking every registry
+        // on each `reorderBoard` pass a steady stream would otherwise trigger.
+        let exchangeRetired = false;
+        const setExchangeRetired = (retired: boolean): void => {
+            if (exchangeRetired === retired) return;
+
+            exchangeRetired = retired;
+
+            if (retired) {
+                retireSettledSurfaces();
+
+                return;
+            }
+
+            // R-UI-1 (C4): the row is the newest exchange again (the row that made it
+            // "older" is gone). Retirement destroyed the settled surfaces, and every mount
+            // guard reads the live row marker, so they return only on a paint — but
+            // `syncDisplay`'s unchanged-tree gate would skip exactly that paint (the tree
+            // did not change; only the row's position did). Replay the last compiled tree
+            // this tile was given: one tile, no network, the same pass a manual
+            // `renderDisplay` used to need. A raw-event tile has no compiled tree and keeps
+            // the documented reload-only un-retire.
+            if (compiledDisplay !== undefined) renderCompiledDisplay(compiledDisplay);
+        };
         // The compact row this tile was last painted from: blocks (the `#` popup),
         // steers (routing), attachments (chips) and usage all come from it, so no
         // invocation walk is needed to answer those questions.
@@ -9768,6 +10216,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 renderCompiledSection(entry, section);
             }
 
+            // C5 (pass 2): the rebuilt flows are mounted — restore a remembered action
+            // control, or release it to a survivor when its step did not come back.
+            flushActionFocusIntent();
             updateMeta();
         };
 
@@ -10376,6 +10827,13 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         ): CompiledHandle | undefined => {
             if (node.tone === 'retry') return undefined;
 
+            // R-UI-1: the `answer` tone is the compiled echo of a settled question
+            // ("answered · <choice>"). In an older exchange the question card is
+            // removed, so its notice must not be re-created by a repaint/hydration
+            // either. `wake`/`error`/`steer`/`info` are NOT question surfaces and keep
+            // rendering exactly as before.
+            if (node.tone === 'answer' && rowIsRetired()) return undefined;
+
             const section = entry.section;
 
             // A notice is readable prose between chips, so it breaks the chip run —
@@ -10540,17 +10998,24 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
         // An owner question from the compact wire. The canonical row carries the
         // question line only, so the choices are taken from an authoritative source
-        // in this order: the tree's own `action` summary (a producer that publishes
-        // it), the session's pending actions (`PendingAction.request`, the exact
-        // recorded request the answer route validates against), a previously hydrated
-        // request for this step, and finally the verbatim `action_request` opening
-        // event on the step detail route — fetched once, after which the shell
-        // repaints this tile through `onActionHydrated`. Nothing is invented: with no
-        // source the card states that the choices are unavailable instead of mounting
-        // an empty option list the reader could not read as anything but "no answers".
+        // in this order: the step's own inline `action` summary (the real display route
+        // transports it; see ../display-project.ts), the session's pending actions
+        // (`PendingAction.request`, the exact recorded request the answer route
+        // validates against), a previously hydrated request for this step, and finally
+        // the verbatim `action_request` opening event on the step detail route — fetched
+        // once, after which the shell repaints this tile through `onActionHydrated`.
+        // Nothing is invented: with no source the card states that the choices are
+        // unavailable instead of mounting an empty option list the reader could not read
+        // as anything but "no answers".
         const paintCompiledAction = (entry: ThreadEntry, step: DisplayStep): CompiledHandle => {
             const hydratedKey = `${step.turnId}|${step.id}`;
             const action = step.action;
+            // R-UI-1 (C1): the step's OWN state is the settled signal that exists even when
+            // a producer omits the inline `action` summary. The projector writes `'ok'`
+            // on a recorded answer and on an expired-from-the-start request, and
+            // `abandonedStateOf` on a question the turn ended with; every one of them is
+            // terminal, and only `'running'` is answerable.
+            const settledStep = step.state !== 'running';
             const requestId = action?.requestId ?? step.callId ?? step.id;
             const supplied = action === undefined
                 ? (options.actionRequestFor?.(step) ?? hydratedRequests.get(hydratedKey))
@@ -10571,6 +11036,47 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             closeText(entry.section);
             closeToolGroup(entry.section);
 
+            // R-UI-1: a question that is already settled (recorded answer, server expiry
+            // flag, or a settled STEP/TURN that can no longer be answered) is not a live
+            // surface once a NEWER exchange exists in the conversation. `settledStep` is
+            // load-bearing: without it an answered question in an older still-running
+            // exchange remounted as a fresh, answerable card because the shipped record
+            // carries no `action` summary. The handle keeps the step addressable for ops
+            // but owns no DOM, no group and no `actionAnswers` entry. The row marker is
+            // read LIVE, so re-rendering after this exchange becomes newest again mounts
+            // the real card.
+            if (
+                rowIsRetired() &&
+                (action?.answered !== undefined || action?.expired === true || settledStep || isSettledTurn())
+            ) {
+                // C5 (pass 2): this repaint is really a removal — the step is retired and
+                // owns no DOM, so there is no equivalent control to restore. Release a
+                // control remembered by `dropCompiledHandle(key, 'repaint')` to a survivor.
+                const focusKey = compiledKeyOf(entry.key, step.id);
+                if (repaintActionFocus?.stepKey === focusKey) {
+                    repaintActionFocus = undefined;
+                    handOffFocus(true);
+                }
+
+                // A card mounted while this exchange was still current (pending) may
+                // have just been settled by this very `step:set`. `dropCompiledHandle`
+                // detached it but kept it registered on purpose, so retirement must
+                // retire it now — otherwise a later re-attach would show its stale
+                // pending state.
+                const stale = actionCards.get(request.requestId);
+                if (stale !== undefined) retireActionCard(stale);
+
+                const retired: CompiledHandle = {
+                    kind: 'retired-action',
+                    sectionId: entry.key,
+                    entry,
+                    step
+                };
+                compiledHandles.set(compiledKeyOf(entry.key, step.id), retired);
+
+                return retired;
+            }
+
             // C2/R4/R6: ONE canonical id for the mount AND for the recorded answer. The
             // card registers under `request.requestId`, so the recorded answer must name
             // that key; `requestId`/`step.callId`/`step.id` are registered as ALIASES, so
@@ -10578,14 +11084,30 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // instead of silently missing it (`../shared/turn-display.ts:790-796` is the
             // call-scoped pairing rule this implements).
             const canonicalId = request.requestId;
+            // R-UI-1 (C1): the inline summary wins; otherwise the ONE lazy detail read's
+            // recorded `action_answer` (when it already landed) is the same authoritative
+            // fact. Neither present = no answer is known, and the card keeps the expiry
+            // path rather than guessing.
+            const hydratedAnswer = action?.answered === undefined
+                ? hydratedAnswers.get(hydratedKey)
+                : undefined;
             const recordedAnswer: HarnessActionAnswer | undefined =
-                action?.answered === undefined
-                    ? undefined
-                    : {
+                action?.answered !== undefined
+                    ? {
                           requestId: canonicalId,
                           choice: action.answered.choice,
                           source: action.answered.source
-                      };
+                      }
+                    : hydratedAnswer === undefined
+                      ? undefined
+                      : {
+                            requestId: canonicalId,
+                            choice: hydratedAnswer.choice,
+                            source: hydratedAnswer.source,
+                            ...(hydratedAnswer.branchId === undefined
+                                ? {}
+                                : { branchId: hydratedAnswer.branchId })
+                        };
 
             const aliasIds = [canonicalId, requestId, step.callId ?? '', step.id].filter(
                 (id) => id.length > 0 && id !== canonicalId
@@ -10596,6 +11118,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 request,
                 {
                     ...(recordedAnswer === undefined ? {} : { answer: recordedAnswer }),
+                    // A settled step is never interactive/answerable, even while the turn
+                    // runs and even when no answer summary reached this projection.
+                    settledStep,
                     aliasIds
                 },
                 // R1/R4: the compiled step carries the same callId the raw event did,
@@ -10611,7 +11136,14 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                     .then((resolved) => {
                         if (resolved === undefined) return false;
 
-                        hydratedRequests.set(hydratedKey, resolved);
+                        // The original contract returns the request alone; the richer
+                        // answer also carries the recorded answer. Both shapes are
+                        // accepted, and nothing is synthesized for the missing half.
+                        const hydration = actionHydrationOf(resolved);
+                        hydratedRequests.set(hydratedKey, hydration.request);
+                        if (hydration.answer !== undefined) {
+                            hydratedAnswers.set(hydratedKey, hydration.answer);
+                        }
 
                         // T29: the provisional card was built from the question LINE with a
                         // request id guessed off the step, and both `actionCards` and
@@ -10661,6 +11193,21 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // sessions.ts:679); the card must not guess that from elapsed time.
             if (action?.expired === true && card.state() !== 'answered')
                 card.setExpired('This question can no longer be answered.');
+
+            // C5 (pass 2) / C3 (pass 3): this card is the equivalent of the one a repaint
+            // just dropped. Put focus back on the same control (radio by value, custom
+            // field, Answer), never on another exchange's question. When the repaint also
+            // SETTLED the card, the equivalent control is gone or disabled (radios become a
+            // static list, the submit is hidden) — consuming the intent there left
+            // `activeElement` on <body>, so release it through the same survivor fallback a
+            // removal uses. Either way the intent is consumed here and cannot leak into a
+            // later unrelated paint.
+            const focusKey = compiledKeyOf(entry.key, step.id);
+            if (repaintActionFocus?.stepKey === focusKey) {
+                const { control } = repaintActionFocus;
+                repaintActionFocus = undefined;
+                if (!restoreActionFocus(card, control)) handOffFocus(true);
+            }
 
             const handle: CompiledHandle = {
                 kind: 'action',
@@ -10780,8 +11327,13 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
         // Destroy + detach one handle. A card owns timers and possibly a dialog, so
         // `destroy` runs before the node leaves the DOM (the same ownership rule the
-        // raw path's `discardAttempt` documents).
-        const dropCompiledHandle = (key: string): void => {
+        // raw path's `discardAttempt` documents). `mode` states what happens to the NODE:
+        //   - 'remove' (default): it is gone for good (`node:remove`, `section:remove`, an
+        //     attempt discard) — a focused action card hands focus to a survivor;
+        //   - 'repaint': the same node is re-painted immediately after (a `step:set`, a
+        //     node change, a section/tile rebuild) — a focused action control is remembered
+        //     and restored on the re-mounted equivalent card, never handed off.
+        const dropCompiledHandle = (key: string, mode: 'remove' | 'repaint' = 'remove'): void => {
             const handle = compiledHandles.get(key);
             if (handle === undefined) return;
 
@@ -10831,7 +11383,18 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // The owner is captured BEFORE destroy/remove: `actionGroupOwning`
                 // walks the parent chain, which is gone once the card leaves.
                 const owner = actionGroupOwning(handle.card.element);
+                // C5 (pass 2, a11y): capture WHAT control held focus BEFORE the element
+                // leaves the document (once detached, the browser resets `activeElement`).
+                const control = actionFocusControlOf(handle.card);
                 handle.card.destroy();
+                if (mode === 'repaint') {
+                    // The equivalent card is mounted later in the same paint pass; remember
+                    // the step + control so it can take focus back (never another exchange's
+                    // card, which was the measured over-application).
+                    if (control !== undefined) repaintActionFocus = { stepKey: key, control };
+                } else {
+                    handOffFocus(control !== undefined);
+                }
                 if (owner !== undefined) {
                     // R2: the group tally follows the card out, and an emptied
                     // wrapper leaves the flow with it.
@@ -10839,6 +11402,13 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                     if (actionGroupMembers(owner).length === 0) owner.element.remove();
                 }
 
+                return;
+            }
+
+            if (handle.kind === 'retired-action') {
+                // R-UI-1: no DOM was ever minted for this node, so there is nothing to
+                // destroy. Keeping the branch explicit is what narrows the union for
+                // the `handle.node` fallback below.
                 return;
             }
 
@@ -10929,7 +11499,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // out-of-order recovery), where appending would put the node in the wrong
         // place; rebuilding is cheaper than tracking DOM positions here.
         const renderCompiledSection = (entry: ThreadEntry, section: TurnSection): void => {
-            for (const key of compiledSectionKeys(entry.key)) dropCompiledHandle(key);
+            for (const key of compiledSectionKeys(entry.key)) dropCompiledHandle(key, 'repaint');
 
             // The writers must not survive into a rebuilt flow: `section.text` would
             // otherwise append into a detached block.
@@ -10971,6 +11541,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // action-card repaint path, `./main.ts` `repaintActionCard`, goes through this
             // function with the same tree it just painted).
             compiledPaintedSignature = displayStampOf(display);
+            // C5 (pass 2): a full paint starts a fresh focus intent; any leftover from an
+            // earlier frame is stale by definition. `resetCompiled` captures the intent for
+            // the card that actually holds focus in the DOM being replaced.
+            repaintActionFocus = undefined;
             resetCompiled();
             compiledMode = true;
 
@@ -11007,6 +11581,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // from its event handlers, the compiled path has no event handlers.
             paintPersistentMarkers();
 
+            // C5 (pass 2): the whole tree is mounted; restore/hand off the action control a
+            // rebuild took away (see `dropCompiledHandle(key, 'repaint')`).
+            flushActionFocusIntent();
             updateMeta();
         };
 
@@ -11123,6 +11700,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // once the sections exist instead of from an event handler.
             paintPersistentMarkers();
 
+            // C5 (pass 2): a node-level sync may have repainted the focused card; restore
+            // the equivalent control, or release it when that step is gone.
+            flushActionFocusIntent();
             updateMeta();
         };
 
@@ -11187,6 +11767,19 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 return;
             }
 
+            if (handle.kind === 'retired-action' && node.kind === 'action') {
+                // R-UI-1: a retired exchange keeps no card. An unchanged step is a
+                // no-op frame; a changed one is re-routed through `paintCompiledAction`,
+                // which re-reads the LIVE row marker and either stays retired or mounts
+                // the real card when this exchange has become newest again.
+                if (JSON.stringify(handle.step) === JSON.stringify(node)) return;
+
+                dropCompiledHandle(key, 'repaint');
+                paintCompiledNode(handle.entry, node);
+
+                return;
+            }
+
             if (handle.kind === 'implicit' && node.kind === 'tool') {
                 // A bar-owned call: the step object is the only state, so the same exact
                 // comparison decides whether anything moved. Repainting is a handle swap
@@ -11194,7 +11787,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // same frame carries, which `syncContextBar` already applied.
                 if (JSON.stringify(handle.step) === JSON.stringify(node)) return;
 
-                dropCompiledHandle(key);
+                dropCompiledHandle(key, 'repaint');
                 paintCompiledStep(handle.entry, node);
 
                 return;
@@ -11209,7 +11802,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // JSON comparison the raw fold uses for prefix matching.
                 if (JSON.stringify(handle.step) === JSON.stringify(node)) return;
 
-                dropCompiledHandle(key);
+                dropCompiledHandle(key, 'repaint');
                 paintCompiledStep(handle.entry, node);
 
                 return;
@@ -11217,7 +11810,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
             // A node whose kind changed on the same id (the contract forbids it; a
             // malformed frame must still render something truthful): repaint it.
-            dropCompiledHandle(key);
+            dropCompiledHandle(key, 'repaint');
             paintCompiledNode(handle.entry, node);
         };
 
@@ -11488,7 +12081,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
                         // A step is small enough to resend whole (turn-display.ts:509),
                         // so replacing the chip is the honest, merge-free update.
-                        if (handle !== undefined) dropCompiledHandle(key);
+                        if (handle !== undefined) dropCompiledHandle(key, 'repaint');
                         paintCompiledStep(entry, op.step);
                         updateMeta();
                         break;
@@ -11606,6 +12199,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // persistent-thread identity, title and header label are derived from that. The raw
             // path paints them from its event handlers; this path has none.
             paintPersistentMarkers();
+
+            // C5 (pass 2): the frame is applied; restore/hand off the action control its
+            // `step:set` repaint took away.
+            flushActionFocusIntent();
         };
 
         // The tile header's token figures, in ONE place: they are TURN-LEVEL facts and the
@@ -11797,7 +12394,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // Drop everything this path painted. Cards own timers and dialogs, so each is
         // destroyed before its node leaves the document.
         const resetCompiled = (): void => {
-            for (const key of [...compiledHandles.keys()]) dropCompiledHandle(key);
+            for (const key of [...compiledHandles.keys()]) dropCompiledHandle(key, 'repaint');
 
             compiledSections.clear();
             compiledHandles.clear();
@@ -12628,6 +13225,11 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             merge,
             applied: () => appliedCount,
             source: () => sourceTurn,
+            // R-UI-1 (C2): the authoritative record first, then the compact row this
+            // tile was last painted from. Both are server-minted `index` figures; a tile
+            // that has neither (an optimistic submit) reports undefined and the board
+            // falls back to DOM order.
+            recordedIndex: () => sourceTurn?.index ?? compiledSummary?.index,
             flush,
             id: () => serverId,
             threadId: () => runtimeThreadId,
@@ -12652,6 +13254,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             syncDisplay: (display: TurnDisplay) => syncCompiledDisplay(display),
             applyOps: (ops: readonly TurnDisplayOp[], display?: TurnDisplay) =>
                 applyCompiledOps(ops, display),
+            setExchangeRetired,
             compiled: () => compiledMode,
             destroy
         };
@@ -13329,6 +13932,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // re-opened conversation would re-present a stale option list and a step the
             // board never actually re-read.
             hydratedRequests.clear();
+            hydratedAnswers.clear();
             hydratedAttempts.clear();
             // In-flight deletes belong to the session being left. A late resolution
             // removes only its own composite key/token, so the new binding's state

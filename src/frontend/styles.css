@@ -8097,6 +8097,23 @@ body.is-resizing-rail {
     opacity: 0.55;
 }
 
+/* D7: live count for the custom answer. It mirrors the server's 4000-character
+   `actionRequest.choice.text` bound (../ui/action-request.ts
+   `ACTION_CUSTOM_TEXT_MAX`); `data-over` is the only styling hook so a
+   programmatically assigned over-limit value is visibly flagged. */
+.action-custom-counter {
+    align-self: flex-end;
+    margin-top: -2px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.4;
+}
+
+.action-custom-counter[data-over='true'] {
+    color: var(--danger);
+}
+
 .action-controls {
     display: flex;
     flex-wrap: wrap;

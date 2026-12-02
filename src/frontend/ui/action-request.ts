@@ -30,6 +30,16 @@
 
 import type { HarnessActionAnswer, HarnessActionChoice, HarnessActionRequest } from '../../types';
 
+// D7: the server refuses a custom answer longer than
+// `ACTION_REQUEST_LIMITS.customTextMax` (`packages/underload/harness/src/engine/core/action.ts`,
+// validated by `actionShaChoice`) with HTTP 400
+// (`actionRequest.choice.text is N characters; the maximum is 4000.`). The
+// frontend package does not depend on the server package, so the same literal is
+// mirrored here rather than imported across packages. The textarea maxLength, the
+// visible counter and the submit guard all read THIS constant, so they cannot
+// disagree with each other.
+export const ACTION_CUSTOM_TEXT_MAX = 4000;
+
 export type ActionCardState = 'pending' | 'submitting' | 'answered' | 'expired' | 'error';
 
 export type ActionRequestCard = {
@@ -211,7 +221,18 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
         customInput.rows = 2;
         customInput.placeholder = 'Type a custom answer';
         customInput.setAttribute('aria-label', 'Custom answer');
-        optionsHost.append(customInput);
+        // D7: stop the user from ever typing past the server's contract. The
+        // browser enforces this on typing/paste; the `hasChoice`/`buildChoice`
+        // guards below also cover a programmatically assigned value, which
+        // maxLength alone does not.
+        customInput.maxLength = ACTION_CUSTOM_TEXT_MAX;
+        // Visible live count. `aria-describedby` (not `aria-live`) keeps the
+        // count discoverable without announcing every keystroke; the status line
+        // owns the polite live region.
+        const customCounter = el('span', 'action-custom-counter');
+        customCounter.id = `${customId}-counter`;
+        customInput.setAttribute('aria-describedby', customCounter.id);
+        optionsHost.append(customInput, customCounter);
 
         root.append(optionsHost);
 
@@ -233,10 +254,26 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
 
         const allInputs = (): HTMLInputElement[] => radios.map((radio) => radio.input);
         const customSelected = (): boolean => selected === '__custom';
+        // D7: the server validates the TRIMMED custom text against 4000, so the
+        // client does too. `maxLength` already bounds typing, but an assigned value
+        // can exceed it (a test/embedding), and submitting that would only earn a
+        // 400 the user cannot fix from here.
+        const customTextTooLong = (): boolean =>
+            customInput.value.trim().length > ACTION_CUSTOM_TEXT_MAX;
         const hasChoice = (): boolean =>
             selected === '__custom'
-                ? customInput.value.trim().length > 0
+                ? customInput.value.trim().length > 0 && !customTextTooLong()
                 : selected !== undefined;
+
+        const paintCounter = (): void => {
+            // D7: the server validates the TRIMMED text and `customTextTooLong` measures
+            // exactly that. The counter must use the same measure, or a programmatically
+            // assigned value whose excess is whitespace would read "4001 / 4000" with
+            // `data-over` while the Answer button stayed enabled — two surfaces
+            // contradicting each other about the same string.
+            customCounter.textContent = `${customInput.value.trim().length} / ${ACTION_CUSTOM_TEXT_MAX}`;
+            customCounter.dataset.over = customTextTooLong() ? 'true' : 'false';
+        };
 
         const paint = (): void => {
             root.dataset.state = state;
@@ -244,6 +281,7 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
             for (const input of allInputs()) input.disabled = locked;
             customInput.disabled = locked || !customSelected();
             submit.hidden = state === 'answered' || state === 'expired';
+            paintCounter();
             submit.disabled = locked || !hasChoice();
             submit.textContent = state === 'submitting' ? 'Sending…' : 'Answer';
         };
@@ -295,7 +333,11 @@ export const createActionRequestCard = (options: ActionRequestCardOptions): Acti
             if (selected === undefined) return undefined;
             if (selected === '__custom') {
                 const text = customInput.value.trim();
-                return text.length === 0 ? undefined : { kind: 'custom', text };
+                // D7: an over-limit answer is never sent (the disabled button is the
+                // visible guard; this is the programmatic-click guard).
+                return text.length === 0 || text.length > ACTION_CUSTOM_TEXT_MAX
+                    ? undefined
+                    : { kind: 'custom', text };
             }
 
             return { kind: 'option', optionId: selected };

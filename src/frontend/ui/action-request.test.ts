@@ -11,7 +11,7 @@
 
 import type { HarnessActionAnswer, HarnessActionRequest } from '../../types';
 import type { ActionCardState } from './action-request';
-import { actionChoiceText, createActionRequestCard } from './action-request';
+import { actionChoiceText, ACTION_CUSTOM_TEXT_MAX, createActionRequestCard } from './action-request';
 
 const request = (overrides: Partial<HarnessActionRequest> = {}): HarnessActionRequest => ({
     requestId: 'req-1',
@@ -355,3 +355,134 @@ describe('createActionRequestCard onStateChange', () => {
         expect(card.element.dataset.state).toBe('expired');
     });
 });
+
+// D7: the custom path used to have NO client-side bound, so the only feedback for
+// an over-limit answer was a server 400 after the round trip
+// (`actionRequest.choice.text is N characters; the maximum is 4000.`). The three
+// surfaces below must agree with `ACTION_CUSTOM_TEXT_MAX` and with each other.
+describe('custom answer length bound (D7)', () => {
+    it('caps the textarea and paints the live count from the shared limit', () => {
+        const card = createActionRequestCard({ request: request(), interactive: true });
+        const root = card.element;
+        const custom = root.querySelector<HTMLTextAreaElement>('.action-custom-input');
+        const counter = root.querySelector<HTMLElement>('.action-custom-counter');
+
+        expect(custom?.maxLength).toBe(ACTION_CUSTOM_TEXT_MAX);
+        expect(custom?.maxLength).toBe(4000);
+        expect(counter?.textContent).toBe('0 / 4000');
+        expect(counter?.dataset.over).toBe('false');
+
+        custom!.value = 'hello';
+        custom!.dispatchEvent(new Event('input'));
+
+        expect(counter?.textContent).toBe('5 / 4000');
+        expect(counter?.dataset.over).toBe('false');
+        // Typing selects the custom path, so the now-valid answer is submittable.
+        expect(root.querySelector<HTMLButtonElement>('.action-submit')?.disabled).toBe(false);
+    });
+
+    it('accepts exactly the limit and refuses an over-limit assigned value', async () => {
+        const sent: unknown[] = [];
+        const card = createActionRequestCard({
+            request: request(),
+            interactive: true,
+            onAnswer: async (choice) => {
+                sent.push(choice);
+            }
+        });
+        const root = card.element;
+        const custom = root.querySelector<HTMLTextAreaElement>('.action-custom-input');
+        const counter = root.querySelector<HTMLElement>('.action-custom-counter');
+        const submit = root.querySelector<HTMLButtonElement>('.action-submit');
+
+        // The browser's maxLength stops typing/paste, but a programmatic assignment
+        // can still exceed it; the submit guard must be the second line of defence.
+        custom!.value = 'x'.repeat(ACTION_CUSTOM_TEXT_MAX + 1);
+        custom!.dispatchEvent(new Event('input'));
+
+        expect(counter?.textContent).toBe('4001 / 4000');
+        expect(counter?.dataset.over).toBe('true');
+        expect(submit?.disabled).toBe(true);
+
+        submit?.click();
+        await flush();
+        expect(sent).toEqual([]);
+        expect(card.state()).toBe('pending');
+
+        custom!.value = 'y'.repeat(ACTION_CUSTOM_TEXT_MAX);
+        custom!.dispatchEvent(new Event('input'));
+
+        expect(counter?.textContent).toBe('4000 / 4000');
+        expect(counter?.dataset.over).toBe('false');
+        expect(submit?.disabled).toBe(false);
+
+        submit?.click();
+        await flush();
+        expect(sent).toEqual([{ kind: 'custom', text: 'y'.repeat(ACTION_CUSTOM_TEXT_MAX) }]);
+        expect(card.state()).toBe('answered');
+    });
+
+    it('measures the counter with the same trimmed length the submit guard uses', async () => {
+        const sent: unknown[] = [];
+        const card = createActionRequestCard({
+            request: request(),
+            interactive: true,
+            onAnswer: async (choice) => {
+                sent.push(choice);
+            }
+        });
+        const root = card.element;
+        const custom = root.querySelector<HTMLTextAreaElement>('.action-custom-input');
+        const counter = root.querySelector<HTMLElement>('.action-custom-counter');
+        const submit = root.querySelector<HTMLButtonElement>('.action-submit');
+
+        // 4001 RAW characters whose only excess is a leading space: the server validates
+        // the trimmed text (4000), so the counter must report that same measure. Counting
+        // the raw length would paint "4001 / 4000" + `data-over` while the guard (and the
+        // server) accepted the answer — two statements about the same string.
+        custom!.value = ` ${'x'.repeat(ACTION_CUSTOM_TEXT_MAX)}`;
+        custom!.dispatchEvent(new Event('input'));
+
+        expect(counter?.textContent).toBe('4000 / 4000');
+        expect(counter?.dataset.over).toBe('false');
+        expect(submit?.disabled).toBe(false);
+
+        submit?.click();
+        await flush();
+
+        expect(sent).toEqual([{ kind: 'custom', text: 'x'.repeat(ACTION_CUSTOM_TEXT_MAX) }]);
+        expect(card.state()).toBe('answered');
+        // The submitted text is the TRIMMED one, exactly what the server bounds.
+        expect(root.querySelector('.action-status')?.textContent).toBe(
+            `Answered: ${'x'.repeat(ACTION_CUSTOM_TEXT_MAX)}`
+        );
+
+        // The opposite direction still reports the truth: over the bound after trim.
+        const over = createActionRequestCard({ request: request(), interactive: true });
+        const overCustom = over.element.querySelector<HTMLTextAreaElement>('.action-custom-input');
+        const overCounter = over.element.querySelector<HTMLElement>('.action-custom-counter');
+        overCustom!.value = `${'y'.repeat(ACTION_CUSTOM_TEXT_MAX + 1)} `;
+        overCustom!.dispatchEvent(new Event('input'));
+
+        expect(overCounter?.textContent).toBe('4001 / 4000');
+        expect(overCounter?.dataset.over).toBe('true');
+        expect(over.element.querySelector<HTMLButtonElement>('.action-submit')?.disabled).toBe(true);
+    });
+
+    it('does not count a non-custom option against the custom bound', () => {
+        const card = createActionRequestCard({ request: request(), interactive: true });
+        const root = card.element;
+        document.body.replaceChildren(root);
+
+        // The textarea may hold a long stale draft while an option is selected; the
+        // option answer is what is sent, so the custom over-limit state must not
+        // disable the submit button.
+        root.querySelector<HTMLTextAreaElement>('.action-custom-input')!.value = 'z'.repeat(
+            ACTION_CUSTOM_TEXT_MAX + 1
+        );
+        root.querySelector<HTMLInputElement>('input[value="b"]')?.click();
+
+        expect(root.querySelector<HTMLButtonElement>('.action-submit')?.disabled).toBe(false);
+    });
+});
+

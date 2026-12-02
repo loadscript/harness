@@ -23,11 +23,33 @@
 //      `DisplayPanelSummary[]` in the render model. `summarizePanels` performs the
 //      same reduction the projector does, so the board never paints a full table it
 //      received bytes for.
-//   3. `DisplayStep.outcome` / `startedAt` / `endedAt` / `action` are not wire
-//      fields at all. They are left ABSENT rather than invented: the renderers
-//      already treat an absent outcome as "the frame says nothing", which is the
-//      honest statement, and a synthesized one would be a claim about a run this
-//      client did not observe.
+//   3. `DisplayStep.outcome` / `startedAt` / `endedAt` are not wire fields at all.
+//      They are left ABSENT rather than invented: the renderers already treat an
+//      absent outcome as "the frame says nothing", which is the honest statement, and
+//      a synthesized one would be a claim about a run this client did not observe.
+//
+// A THIRD gap, CLOSED on the action summary (R-UI-1, 2026-12-02): the spec's
+// `DisplayStep` declares no `action`, but `getSessionTurnDisplay` transports the
+// projector's record VERBATIM (`projector.display()` cast at the route boundary), so a
+// real answer carries `action` — request, options, `answered` and `expired`. The old
+// projection dropped it, which made every compiled question look unsettled: an answered
+// question in an OLDER exchange remounted as a fresh answerable card, and a `done`
+// turn's answered question opened with "This question expired when the turn ended."
+//
+// The generated client contract (../shared/harness-api.ts) is deliberately NOT edited for
+// this: it is a vendored GENERATED file, and this repo has no regeneration/copy path for
+// it (the canonical generator writes only the underload package's engine/shared files),
+// so a hand-added field would vanish on the next re-vendor and silently re-open the
+// defect. The declaration therefore lives HERE, in the non-generated projection layer
+// whose whole job is the wire→render-model deltas: `WireStepWithAction` below is the one
+// local statement of the contract gap, and `wireActionOf` reads it without inventing an
+// absent field. When the canonical spec grows the field, this intersection keeps working
+// unchanged and can be replaced by the generated property.
+//
+// A producer that really omits `action` still works: the step's own `state`
+// (`state !== 'running'` = settled) is the honest signal every paint guard also consults,
+// and the recorded answer is recovered by the board's one lazy step-detail read
+// (`ui/turns.ts` `loadActionRequest`).
 //
 // A FOURTH gap, escalated in the same report and now CLOSED: the wire `ContextBlock`
 // declared a required `label`, a required `state`, and none of the recorded times, spans,
@@ -49,6 +71,7 @@ import type {
 } from '../shared/harness-api';
 import type {
     ContextBlock,
+    DisplayActionSummary,
     DisplayNode,
     DisplaySteerSummary,
     DisplayPanelBlockSummary,
@@ -150,6 +173,20 @@ export const summarizePanels = (
     });
 };
 
+// R-UI-1 (C1): the one non-generated declaration of the `action` projection delta.
+//
+// The spec's closed `DisplayStep` omits `action`, yet the display route transports the
+// projector's record verbatim (../server/api.ts `getSessionTurnDisplay` spreads and casts
+// `projector.display()`), so a real owner question carries it — request, options, the
+// recorded answer and the server's expiry verdict (../shared/turn-display.ts:347-370,
+// minted by ../server/turn-projector.ts:3694/3733/4029). This intersection is intentionally
+// local to the non-generated projection layer (see the header): the vendored generated
+// contract is never hand-edited, so a re-vendor cannot silently drop the field.
+type WireStepWithAction = WireStep & { action?: DisplayActionSummary };
+
+const wireActionOf = (step: WireStep): DisplayActionSummary | undefined =>
+    (step as WireStepWithAction).action;
+
 // A wire step -> the `DisplayStep` union member. `detail` is rebuilt from the
 // identity the contract guarantees (see the header); everything the wire does not
 // publish stays absent.
@@ -162,6 +199,7 @@ export const projectStep = (
     const settled = step.state !== 'running';
     const preview = step.preview;
     const argsPreview = step.argsPreview;
+    const action = wireActionOf(step);
 
     return {
         kind: step.kind,
@@ -176,6 +214,11 @@ export const projectStep = (
         ...(step.durationMs === undefined ? {} : { durationMs: step.durationMs }),
         ...(step.media === undefined ? {} : { media: step.media }),
         ...(summarizePanels(step.panels) === undefined ? {} : { panels: summarizePanels(step.panels) }),
+        // R-UI-1: the action summary travels on the real route even though the spec
+        // omits it (header). Copying it verbatim is what lets the card know the
+        // recorded answer/expiry at mount time; an absent field is left absent, and
+        // `state` still says whether the step settled.
+        ...(action === undefined ? {} : { action }),
         detail: {
             stepId: step.id,
             hasResult: settled,

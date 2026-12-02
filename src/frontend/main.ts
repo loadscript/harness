@@ -444,7 +444,7 @@ import type { FilePreviewReader, FilePreviewResult, FilePreviewResolver } from '
 // shallowest-first order); the shell below only supplies the `glob` round-trip.
 import { filePreviewGlobPattern } from './ui/file-preview';
 import { createTurnBoard, labelSeedsOf } from './ui/turns';
-import type { AnswerActionInput, TurnHandle } from './ui/turns';
+import type { ActionRequestHydration, AnswerActionInput, TurnHandle } from './ui/turns';
 // Harness totals for the details dialog (threads / input / time / cache across EVERY
 // session of the selected harness). The pure helper lives in `ui/` so it is testable
 // without booting the shell, and the two formatters are the SAME ones the turn header
@@ -1007,8 +1007,12 @@ type LazyDisplayBinding = {
     // (./ui/turns.ts:513). Undefined = not pending, which the lazy read below settles.
     requestFor?: (step: DisplayStep) => HarnessActionRequest | undefined;
     // A settled/historical card's choices: ONE step-detail read for the verbatim
-    // `action_request` opening event.
-    loadRequest?: (step: DisplayStep) => Promise<HarnessActionRequest | undefined>;
+    // `action_request` opening event. R-UI-1 (C1): the SAME document answers the
+    // recorded `action_answer` too, so the hydration reports both and a settled question
+    // in the newest exchange mounts answered instead of showing the turn's expiry line.
+    loadRequest?: (
+        step: DisplayStep
+    ) => Promise<HarnessActionRequest | ActionRequestHydration | undefined>;
     // The read above landed: the shell repaints that ONE tile from the compiled
     // document so the card mounts with its recorded options.
     actionHydrated?: (turnId: string) => void;
@@ -13923,12 +13927,30 @@ const actionRequestForStep = (instance: Instance, step: DisplayStep): HarnessAct
 // A settled/historical card's choices: ONE step-detail read for its verbatim
 // `action_request` opening event. Called by the board at most once per step, and
 // only for a card that has no live request, so history costs nothing until opened.
-const loadActionRequestFor = (instance: Instance, step: DisplayStep): Promise<HarnessActionRequest | undefined> => {
+//
+// R-UI-1 (C1): the SAME document carries the recorded `action_answer`
+// (`StepDetailPayload.answer`, ./view-detail.ts) when the step settled, so it is
+// returned with the request. Without it a settled question whose step omitted the
+// inline `action` summary could only be recognised as "settled", never as
+// "answered · <option>", and the newest exchange showed the turn's expiry sentence
+// next to the server's own ANSWER line.
+const loadActionRequestFor = (
+    instance: Instance,
+    step: DisplayStep
+): Promise<ActionRequestHydration | undefined> => {
     const sessionId = instance.sessionId;
     if (sessionId === undefined) return Promise.resolve(undefined);
 
     return getStepDetail(sessionId, step.turnId, step.id)
-        .then((detail) => stepDetailPayloadOf(detail).request)
+        .then((detail) => {
+            const payload = stepDetailPayloadOf(detail);
+            if (payload.request === undefined) return undefined;
+
+            return {
+                request: payload.request,
+                ...(payload.answer === undefined ? {} : { answer: payload.answer })
+            };
+        })
         .catch(() => undefined);
 };
 
