@@ -56,7 +56,8 @@
         "preview:frontend": "vite preview --config src/frontend/vite.config.ts",
         "test": "vitest run --config src/frontend/vitest.config.ts",
         "test:frontend": "vitest run --config src/frontend/vitest.config.ts",
-        "typecheck": "tsc --noEmit"
+        "typecheck": "tsc --noEmit",
+        "release": "vite-node ../../../scripts/publish-safe.ts"
     },
     "author": "NQQT",
     "license": "ISC",
