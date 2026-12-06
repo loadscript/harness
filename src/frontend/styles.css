@@ -6311,6 +6311,11 @@ body.is-resizing-rail {
 
 .markdown .code-block {
     margin-bottom: 12px;
+    /* Markdown fences WRAP (R4). The base `.code-block` above keeps
+       `overflow: auto` for the tool panes, but prose must never open a horizontal
+       scrollbar: long lines wrap and a pathological unbroken token breaks. */
+    overflow-x: hidden;
+    overflow-y: auto;
     border-color: var(--md-rule);
     /* A shade darker than the transcript so the block reads as a surface, not as
        another paragraph. */
@@ -6321,12 +6326,95 @@ body.is-resizing-rail {
     margin-bottom: 0;
 }
 
+/* Per-fence copy shell (ui/code-copy.ts, R1-R3). The shell owns the block's
+   bottom spacing and the positioning context; the <pre> inside keeps its own
+   scrollport, so the button stays pinned to the block's top-right while its
+   source scrolls vertically inside. The button is a SIBLING of the <pre>, never
+   a child: a child would scroll with the source and be clipped by
+   `overflow: auto`. */
+.markdown .code-shell {
+    position: relative;
+    margin-bottom: 12px;
+}
+
+.markdown .code-shell:last-child {
+    margin-bottom: 0;
+}
+
+/* The <pre> now sits one level down; the shell owns the gap between blocks. */
+.markdown .code-shell > .code-block {
+    margin-bottom: 0;
+    /* Room for the 26px control at the top-right, so no source character is ever
+       painted underneath it. The language caption keeps its left-aligned line. */
+    padding-right: 52px;
+}
+
+/* Without a caption line the control would cover the first row of source, so the
+   block reserves a row for it. With a caption the caption itself shares that band:
+   its left-aligned text ends before the button because `max-width: 100%` is
+   resolved against the padded content box. */
+.markdown .code-shell > .code-block:not([data-language]) {
+    padding-top: 34px;
+}
+
+/* The per-fence copy control. Created by `createTextCopyButton` (ui/dialog.ts), so
+   it carries `text-copy` plus the shared `dialog-copy-icon` and
+   `dialog-copy-feedback` children; these rules only give it its transcript
+   position and surface. It is always visible (R1), not hover-only: touch and
+   keyboard users must see it without a pointer. */
+.markdown .code-copy {
+    position: absolute;
+    top: 6px;
+    /* Clears the block's vertical scrollbar (a classic scrollbar is up to 15px
+       wide) so the control never sits on the drag track; the source reserves the
+       matching right padding above. */
+    right: 18px;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    color: var(--text);
+    cursor: pointer;
+}
+
+.markdown .code-copy .dialog-copy-icon {
+    display: block;
+    width: 14px;
+    height: 14px;
+}
+
+.markdown .code-copy:hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.markdown .code-copy:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.markdown .code-copy[data-state='success'] {
+    border-color: rgba(52, 211, 153, 0.65);
+    color: var(--ok);
+}
+
+.markdown .code-copy[data-state='error'] {
+    border-color: rgba(248, 113, 113, 0.65);
+    color: var(--danger);
+}
+
 /* Language caption. `data-language` is written by the fence renderer
    (src/frontend/ui/markdown.ts) from a validated, length-capped label; the
    pseudo-element only prints it, so no markup contract changes for consumers
-   (tool cards build their own <pre> without the attribute). Sticky keeps the
-   label in view when the block scrolls sideways, and the ellipsis stops a long
-   label from widening the scroll area. */
+   (tool cards build their own <pre> without the attribute). The block no longer
+   scrolls sideways, so `left: 0` only anchors the label to the block's left edge;
+   the ellipsis stops a long label from widening the wrapped content. */
 .markdown .code-block[data-language]::before {
     content: attr(data-language);
     position: sticky;
@@ -6356,11 +6444,25 @@ body.is-resizing-rail {
     tab-size: 4;
 }
 
+/* Markdown fences wrap all text (R4): no horizontal scrollbar and no clipped
+   source. `pre-wrap` preserves the source's own newlines and indentation, while
+   `anywhere`/`break-word` break a pathological unbroken token; `display: block`
+   gives the wrapped text the full content width. Scoped to `.markdown` on
+   purpose: the base `.code-block code` rule above and the `.tool-code` viewer
+   below keep their own behaviour. */
+.markdown .code-block code {
+    display: block;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
 /* Tool-pane code viewer (R4) ------------------------------------------------
    `.tool-code` is the <pre> built by ui/tools.ts for a tool call's arguments and
    result, and it is the ONLY place `.code-line` rows exist. The shared `.code-block`
-   above keeps `overflow: auto` + `white-space: pre` for Markdown fences
-   (layout-containment.test.ts pins that base rule), so nothing here widens into the
+   base above keeps `overflow: auto` + `white-space: pre`
+   (layout-containment.test.ts pins that base rule); the Markdown-scoped overrides
+   just above are what make prose wrap, and nothing here widens that scope into the
    general Markdown renderer.
 
    What used to force a horizontal scrollbar: `.code-block code` preserves whitespace

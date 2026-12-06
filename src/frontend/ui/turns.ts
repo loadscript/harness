@@ -279,6 +279,7 @@ import type { AgentBlockDescriptor } from './references';
 // The thread Delete confirmation used to be opened from here too, through the shared modal
 // shell. That confirmation is GONE — a Delete press deletes on every surface — so this
 // tile opens no layer of its own and only the copy helper is still needed.
+import { enhanceCodeBlocks } from './code-copy';
 import { createTextCopyButton } from './dialog';
 import { markdownFragment, plainPreview } from './markdown';
 import { elapsedBetween, formatDuration, quietGradeOf } from './time';
@@ -303,6 +304,16 @@ import {
 // F11 (2026-11-26): `UNKNOWN_THREAD_LABEL` is gone from this import list — no rendered row may
 // wear a placeholder, so there is no "unknown identity" token left to import.
 import type { SessionThreadEntry } from './threads';
+
+// EVERY transcript Markdown surface goes through this one helper: parse + sanitize
+// (`markdownFragment`), then decorate each rendered fence with its own pinned copy
+// control (`enhanceCodeBlocks`, ui/code-copy.ts). Keeping the pair in one place is
+// what makes the steer, roster, user-prompt, delegated-prompt and assistant-answer
+// surfaces behave identically (R1/R3); a new call site must use this helper rather
+// than `markdownFragment` directly. The original string is passed along because the
+// copy payload is the fence's Markdown SOURCE, not the (40k-capped) rendered DOM.
+const markdownWithCodeCopy = (text: string): DocumentFragment =>
+    enhanceCodeBlocks(markdownFragment(text), text);
 
 // Lifecycle of one user turn. `queued` and `waiting` are distinct on purpose:
 // `queued` means the task is retained by the server behind other work (or the
@@ -1106,7 +1117,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 // (`reconcileView` → `syncDisplay`, :10250), and the poll carry (`./main.ts carryDisplays`)
 // re-applies an unchanged tree once a second while work is pending. The pass is idempotent
 // but not free: a COMMITTED text node takes the ungated branch of `syncCompiledNode`
-// and calls `renderText` → `paintProse` → `replaceChildren(markdownFragment(text))`. A
+// and calls `renderText` → `paintProse` → `replaceChildren(markdownWithCodeCopy(text))`. A
 // polling session therefore used to re-parse every loaded tile's Markdown every second and
 // throw away the reader's live text selection with each replaced fragment.
 //
@@ -2144,7 +2155,7 @@ const createSteerNode = (steer: SessionSteerRecord, key: string): HTMLElement =>
     node.dataset.steerKey = key;
     node.append(el('span', 'turn-steer-role', 'you · steering'));
     const body = el('div', 'turn-steer-text markdown');
-    body.append(markdownFragment(steer.prompt));
+    body.append(markdownWithCodeCopy(steer.prompt));
     node.append(body);
     return node;
 };
@@ -4050,7 +4061,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // 220)` at :3924) while styles.css keeps its whole body hidden
     // (styles.css:3367 `.tile:not(.is-expanded) .tile-body { display: none }`). Until now
     // the hidden body still carried a PARSED Markdown prompt from the moment the row was
-    // created: `renderPrompt` ran `markdownFragment` + `enhanceFileLinks` + `enhanceImages`
+    // created: `renderPrompt` ran `markdownWithCodeCopy` + `enhanceFileLinks` + `enhanceImages`
     // + `applyAttachmentChips` for EVERY row before the first paint — ~5 HTML
     // parse/serialize passes per prompt (./markdown.ts:451), i.e. ~125 passes for a 25-row
     // session, for prose nobody can see.
@@ -4441,7 +4452,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             row.dataset.role = typeof source.role === 'string' ? source.role : 'message';
             row.append(el('span', 'thread-focus-role', row.dataset.role));
             const body = el('div', 'thread-focus-text markdown');
-            body.append(markdownFragment(content));
+            body.append(markdownWithCodeCopy(content));
             row.append(body);
             transcript.append(row);
         }
@@ -4853,7 +4864,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
         const paintPromptSurface = (): void => {
             promptSurfacePainted = true;
-            promptBlock.replaceChildren(markdownFragment(prompt));
+            promptBlock.replaceChildren(markdownWithCodeCopy(prompt));
             enhanceFileLinks(promptBlock, { open: openTranscriptFile });
             enhanceImages(promptBlock, { open: openTranscriptImage });
             applyAttachmentChips(promptBlock, attachmentRecords, { onOpen: openAttachment });
@@ -6627,7 +6638,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // duplication rule applies to this row again.
             if (entry.row !== undefined) delete entry.row.dataset.threadPreview;
 
-            entry.prompt.replaceChildren(markdownFragment(input));
+            entry.prompt.replaceChildren(markdownWithCodeCopy(input));
             // File mentions and images in a delegated task are the same affordance
             // as in the main prompt (R11); the transforms are DOM-only.
             enhanceFileLinks(entry.prompt, { open: openTranscriptFile });
@@ -7805,7 +7816,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // links or image enhancement (T13: the patch is server state being rendered, not
         // the client re-compiling events).
         const paintProse = (node: HTMLElement, text: string): void => {
-            node.replaceChildren(markdownFragment(text));
+            node.replaceChildren(markdownWithCodeCopy(text));
             // R11: file mentions in the assistant's answer are clickable too. The
             // transform runs after sanitizing and only creates buttons from text.
             enhanceFileLinks(node, { open: openTranscriptFile });

@@ -118,7 +118,8 @@ it('contains the width instead of hiding the overflow at page level', () => {
     expect(blockOf('.pane {')).not.toContain('overflow');
     expect(blockOf('.log {')).not.toContain('overflow');
 
-    // The transcript scrolls vertically, code blocks scroll horizontally inside it.
+    // The transcript scrolls vertically; the base code-block scrollport keeps its
+    // `overflow: auto` (Markdown fences override it to wrap in the `.markdown` scope).
     expect(blockOf('.log-wrap {')).toContain('overflow: auto');
     // Anchored to the block's own first declaration: `.tool-result .code-block`
     // appears earlier in the file and would otherwise be sliced instead.

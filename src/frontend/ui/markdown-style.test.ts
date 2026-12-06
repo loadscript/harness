@@ -8,7 +8,10 @@
 //   - body copy is larger and lighter than the chrome, inline code has its own
 //     warm accent, and list markers are accent-coloured;
 //   - the fenced-code language caption is CSS-only (`[data-language]::before`),
-//     so the renderer's markup contract does not grow a wrapper element;
+//     so the renderer's markup contract does not grow a caption element;
+//   - each fence's copy control is positioned by the `.code-shell` wrapper
+//     (ui/code-copy.ts) outside the scrollport, and Markdown fence text wraps so
+//     no horizontal scrollbar can appear;
 //   - highlight.js comments (the dimmest token layer) clear 4.5:1 on the code
 //     surface rather than sitting at ~3.4:1.
 //
@@ -93,7 +96,7 @@ it('gives prose, inline code and list markers their own accents', () => {
     );
 });
 
-it('prints the fence language as a CSS caption without a wrapper element', () => {
+it('prints the fence language as a CSS caption without a caption element', () => {
     const caption = blockOf('.markdown .code-block[data-language]::before {');
 
     expect(caption).toContain('content: attr(data-language)');
@@ -102,6 +105,56 @@ it('prints the fence language as a CSS caption without a wrapper element', () =>
     expect(caption).toContain('text-transform: uppercase');
     // Model-controlled text must never widen the scroll area.
     expect(caption).toContain('max-width: 100%');
+});
+
+it('pins one copy control to each fence, outside the scrolling pre', () => {
+    // ui/code-copy.ts wraps the <pre> in this positioned shell and appends the
+    // real button as its sibling; the shell owns the gap between blocks.
+    const shell = blockOf('.markdown .code-shell {');
+    expect(shell).toContain('position: relative');
+    expect(shell).toContain('margin-bottom: 12px');
+    expect(blockOf('.markdown .code-shell:last-child {')).toContain('margin-bottom: 0');
+
+    // The source reserves the control's corner; a bare fence also reserves its row.
+    const block = blockOf('.markdown .code-shell > .code-block {');
+    expect(block).toContain('margin-bottom: 0');
+    expect(block).toContain('padding-right: 52px');
+    expect(blockOf('.markdown .code-shell > .code-block:not([data-language]) {')).toContain(
+        'padding-top: 34px'
+    );
+
+    const copy = blockOf('.markdown .code-copy {');
+    expect(copy).toContain('position: absolute');
+    expect(copy).toContain('top: 6px');
+    // Clears the block's vertical scrollbar so the button never covers the track.
+    expect(copy).toContain('right: 18px');
+    expect(copy).toContain('z-index: 1');
+    // A 26px hit target with an opaque surface: always visible, not hover-only.
+    expect(copy).toContain('width: 26px');
+    expect(copy).toContain('height: 26px');
+    expect(copy).toContain('background: var(--bg-elevated)');
+    expect(blockOf('.markdown .code-copy .dialog-copy-icon {')).toContain('width: 14px');
+    expect(blockOf('.markdown .code-copy:focus-visible {')).toContain(
+        'outline: 2px solid var(--accent)'
+    );
+});
+
+it('wraps Markdown fences instead of scrolling sideways', () => {
+    // R4: prose must never open a horizontal scrollbar. The Markdown-scoped
+    // overrides wrap every token; the shared base `.code-block code` rule and the
+    // `.tool-code` viewer keep their pinned `white-space: pre` contract.
+    const block = blockOf('.markdown .code-block {');
+    expect(block).toContain('overflow-x: hidden');
+    expect(block).toContain('overflow-y: auto');
+
+    const code = blockOf('.markdown .code-block code {');
+    expect(code).toContain('display: block');
+    expect(code).toContain('white-space: pre-wrap');
+    expect(code).toContain('overflow-wrap: anywhere');
+    expect(code).toContain('word-break: break-word');
+
+    expect(blockOf('.code-block code {')).toContain('white-space: pre');
+    expect(blockOf('.tool-code.code-block {')).toContain('overflow-x: hidden');
 });
 
 it('keeps every syntax token above 4.5:1 on the code surface', () => {

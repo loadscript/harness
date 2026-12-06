@@ -9,8 +9,9 @@
 //   2. the stylesheet contract for those classes: the pane soft-wraps long lines and
 //      URLs with no horizontal scrollbar (which is what `.tool-code` exists for), the
 //      gutter numbers one row per logical line no matter how many visual rows it
-//      wraps into, and the SHARED `.code-block` keeps its sideways scroll so no
-//      Markdown fence changes behaviour.
+//      wraps into, and the SHARED base `.code-block` keeps its sideways scroll —
+//      Markdown fences opt into wrapping through the `.markdown`-scoped rules in
+//      styles.css, never through these tool-pane selectors.
 //
 // Run: npx vitest run --config src/frontend/vitest.config.ts ui/tool-code-viewer.test.ts
 
