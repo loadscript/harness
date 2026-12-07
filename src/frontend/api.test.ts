@@ -100,8 +100,6 @@ const info: ServiceInfo = {
         persistent_threads: true
     },
     limits: {
-        body_bytes: 1_000_000,
-        submit_body_bytes: 16_777_216,
         input_chars: 200_000,
         pending_tasks: 100,
         thread_records: 256,

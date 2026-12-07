@@ -216,8 +216,6 @@ export const HARNESS_ROUTES = {
 
 /** Contract limits published by `GET ${HARNESS_API_ROOT}` (spec example = the numbers in force). */
 export const HARNESS_SERVICE_LIMITS = {
-    body_bytes: 1000000,
-    submit_body_bytes: 16777216,
     input_chars: 200000,
     pending_tasks: 100,
     thread_records: 256,
@@ -401,10 +399,6 @@ export interface ServiceCapabilities {
  * Closed object: the server sends no property outside this set (additionalProperties: false).
  */
 export interface ServiceLimits {
-    /** Ordinary request body cap in bytes (decimal). */
-    body_bytes: number;
-    /** Task submit body cap in bytes, higher because base64 media rides inside the JSON. */
-    submit_body_bytes: number;
     /** Trimmed task input cap in characters. */
     input_chars: number;
     /** Queued tasks allowed per session before a submit answers 429. */
