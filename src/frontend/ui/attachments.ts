@@ -28,13 +28,7 @@
 //   - ../../frontend/styles.css     — `.composer-chip`, `.attachment-chip`, `.attachment-inline`
 
 import type { HarnessAttachment } from '../../types';
-import {
-    attachmentMarker,
-    MAX_ATTACHMENTS_PER_TURN,
-    MAX_ATTACHMENT_BYTES,
-    MAX_TOTAL_ATTACHMENT_BYTES,
-    validateAttachments
-} from '../../shared';
+import { attachmentMarker, validateAttachments } from '../../shared';
 
 // The exact kinds the wire contract accepts. Kept as a local alias so callers do
 // not need to reach into the type module for a union member.
@@ -153,55 +147,24 @@ export const attachmentFileName = (name: string, mime: string, fallbackIndex: nu
 
 export const attachmentKindText = (kind: AttachmentKind): string => KIND_TEXT[kind];
 
-// MiB is what the limits are written in, so errors quote the same units the
-// constants are defined with. Integers keep the message stable ("4 MiB").
-const formatMiB = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(0)} MiB`;
-
 // Validate a batch BEFORE any bytes are read. A batch is atomic at this stage:
 // if one file is unacceptable, no marker is inserted and the draft is untouched.
 //
-// Checks, in the order that keeps the message actionable:
-//   1. the per-turn count limit (existing + batch);
-//   2. each file is non-empty and within the per-file limit;
-//   3. the whole draft is within the per-turn total limit.
+// The ONLY checks are file shape: the batch must be non-empty and each file must
+// carry bytes. There is no count or byte limit on an attachment batch.
 //
 // Returns the planned kind/MIME per file in CLIPBOARD ORDER, which is the order
 // the caller assigns markers and starts reads in.
 export const planAttachmentBatch = (
     files: readonly AttachmentFileFacts[],
-    existing: readonly { size: number }[]
+    _existing: readonly { size: number }[]
 ): AttachmentBatchPlan => {
     if (files.length === 0) return { ok: false, message: 'No files were found to attach.' };
-
-    if (existing.length + files.length > MAX_ATTACHMENTS_PER_TURN) {
-        return {
-            ok: false,
-            message: `At most ${MAX_ATTACHMENTS_PER_TURN} files can be attached to one message (${existing.length} already attached).`
-        };
-    }
-
-    let total = existing.reduce((sum, entry) => sum + entry.size, 0);
 
     for (const file of files) {
         if (!Number.isFinite(file.size) || file.size < 1) {
             return { ok: false, message: `"${file.name}" is empty.` };
         }
-
-        if (file.size > MAX_ATTACHMENT_BYTES) {
-            return {
-                ok: false,
-                message: `"${file.name}" is ${formatMiB(file.size)}, above the ${formatMiB(MAX_ATTACHMENT_BYTES)} per-file limit.`
-            };
-        }
-
-        total += file.size;
-    }
-
-    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-        return {
-            ok: false,
-            message: `The attached files total ${formatMiB(total)}, above the ${formatMiB(MAX_TOTAL_ATTACHMENT_BYTES)} per-message limit.`
-        };
     }
 
     return {

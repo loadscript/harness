@@ -90,7 +90,6 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
     const titleInput = el('input', 'field-input create-title-input');
     titleInput.type = 'text';
     titleInput.autocomplete = 'off';
-    titleInput.maxLength = 120;
     titleInput.placeholder = 'Release captain (defaults to the name)';
     titleField.append(titleInput);
 

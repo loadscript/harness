@@ -165,20 +165,20 @@ it('gates a batch atomically on count, per-file bytes and total bytes', () => {
         ]
     });
 
-    // Five in one batch: rejected before any read, with the actionable count.
+    // Any count is accepted: five files plan successfully.
     const five = Array.from({ length: 5 }, (_, index) => ({
         name: `f${index}.bin`,
         mime: 'application/octet-stream',
         size: 1
     }));
     expect(planAttachmentBatch(five, [])).toEqual({
-        ok: false,
-        message: 'At most 4 files can be attached to one message (0 already attached).'
+        ok: true,
+        entries: five.map(() => ({ kind: 'file', mime: 'application/octet-stream' }))
     });
 
     expect(planAttachmentBatch([{ name: 'f.bin', mime: '', size: 1 }], [{ size: 1 }, { size: 1 }, { size: 1 }, { size: 1 }])).toEqual({
-        ok: false,
-        message: 'At most 4 files can be attached to one message (4 already attached).'
+        ok: true,
+        entries: [{ kind: 'file', mime: 'application/octet-stream' }]
     });
 
     expect(planAttachmentBatch([{ name: 'empty.png', mime: 'image/png', size: 0 }], [])).toEqual({
@@ -186,13 +186,14 @@ it('gates a batch atomically on count, per-file bytes and total bytes', () => {
         message: '"empty.png" is empty.'
     });
 
-    // 4 MiB + 1 byte: the first byte over the per-file limit.
+    // 4 MiB + 1 byte is accepted: there is no per-file byte limit.
     expect(planAttachmentBatch([{ name: 'big.png', mime: 'image/png', size: 4 * 1024 * 1024 + 1 }], [])).toEqual({
-        ok: false,
-        message: '"big.png" is 4 MiB, above the 4 MiB per-file limit.'
+        ok: true,
+        entries: [{ kind: 'image', mime: 'image/png' }]
     });
 
-    // Three 3 MiB files are individually legal but total 9 MiB.
+    // Three 3 MiB files are accepted: there is no total byte limit, and existing
+    // draft bytes do not count against one.
     expect(
         planAttachmentBatch(
             [
@@ -203,19 +204,22 @@ it('gates a batch atomically on count, per-file bytes and total bytes', () => {
             []
         )
     ).toEqual({
-        ok: false,
-        message: 'The attached files total 9 MiB, above the 8 MiB per-message limit.'
+        ok: true,
+        entries: [
+            { kind: 'image', mime: 'image/png' },
+            { kind: 'image', mime: 'image/png' },
+            { kind: 'image', mime: 'image/png' }
+        ]
     });
 
-    // Existing draft bytes count toward the total as well.
     expect(
         planAttachmentBatch([{ name: 'b.png', mime: 'image/png', size: 3 * 1024 * 1024 }], [
             { size: 4 * 1024 * 1024 },
             { size: 2 * 1024 * 1024 }
         ])
     ).toEqual({
-        ok: false,
-        message: 'The attached files total 9 MiB, above the 8 MiB per-message limit.'
+        ok: true,
+        entries: [{ kind: 'image', mime: 'image/png' }]
     });
 });
 

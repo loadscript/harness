@@ -31,7 +31,7 @@ export const HARNESS_WS_STREAM_LIMITS = {
     delta_chars_per_append_op: 2000,
     events_per_update_frame: 16,
     ids_per_invalidation_frame: 64,
-    max_client_frame_bytes: 16384,
+    max_client_frame_bytes: 9007199254740991,
     max_server_frame_bytes: 65536,
     client_messages_per_second: 32,
     heartbeat_interval_ms: 15000,

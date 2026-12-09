@@ -216,13 +216,13 @@ export const HARNESS_ROUTES = {
 
 /** Contract limits published by `GET ${HARNESS_API_ROOT}` (spec example = the numbers in force). */
 export const HARNESS_SERVICE_LIMITS = {
-    input_chars: 200000,
+    input_chars: 9007199254740991,
     pending_tasks: 100,
     thread_records: 256,
-    attachments_per_turn: 4,
-    attachment_bytes: 4194304,
-    total_attachment_bytes: 8388608,
-    result_references: 16,
+    attachments_per_turn: 9007199254740991,
+    attachment_bytes: 9007199254740991,
+    total_attachment_bytes: 9007199254740991,
+    result_references: 9007199254740991,
     pending_actions: 10,
     steer_records: 64,
     created_tools: 32,
@@ -399,7 +399,7 @@ export interface ServiceCapabilities {
  * Closed object: the server sends no property outside this set (additionalProperties: false).
  */
 export interface ServiceLimits {
-    /** Trimmed task input cap in characters. */
+    /** Trimmed task input cap in characters. Unbounded - the published value is the largest exact integer and no route refuses a longer task. */
     input_chars: number;
     /** Queued tasks allowed per session before a submit answers 429. */
     pending_tasks: number;

@@ -642,36 +642,43 @@ it('blocks submit while a file is still being read', async () => {
     expect(taskBodies(calls)).toHaveLength(1);
 });
 
-it('keeps the draft and reports a rejected batch before any read', async () => {
+it('keeps the draft and accepts a large batch with no upload caps', async () => {
     stubServer();
     await mount();
 
     const input = byClass('.composer-input', 'textarea');
     input.value = 'keep this ';
+    input.setSelectionRange(input.value.length, input.value.length);
     const oversized = new File([new Uint8Array(4 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
 
     pasteFiles(input, [oversized]);
+    for (let attempt = 0; attempt < 50 && composerChips().length === 0; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
 
-    // Atomic rejection: text untouched, no marker, no chip, actionable error.
-    expect(input.value).toBe('keep this ');
-    expect(composerChips()).toEqual([]);
-    const error = byClass('.composer-attachment-error', 'p');
-    expect(error.hidden).toBe(false);
-    expect(error.textContent).toBe('"big.png" is 4 MiB, above the 4 MiB per-file limit.');
+    // No byte cap: the file is read, its marker and chip appear, and the draft stays.
+    expect(input.value).toBe('keep this [Image 1]');
+    expect(composerChips()).toHaveLength(1);
+    expect(byClass('.composer-attachment-error', 'p').hidden).toBe(true);
 
-    // A fifth file is rejected the same way once four are attached.
+    // No count cap: four more files join the first, all five remain attached.
     const four = Array.from(
         { length: 4 },
         (_, index) => new File([PNG_BYTES], `f${index}.png`, { type: 'image/png' })
     );
     pasteFiles(input, four);
-    await flush();
-    expect(composerChips()).toHaveLength(4);
+    for (let attempt = 0; attempt < 50 && composerChips().length < 5; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(composerChips()).toHaveLength(5);
 
     input.setSelectionRange(input.value.length, input.value.length);
-    pasteFiles(input, [new File([new Uint8Array([1])], 'fifth.png', { type: 'image/png' })]);
-    expect(error.textContent).toBe('At most 4 files can be attached to one message (4 already attached).');
-    expect(composerChips()).toHaveLength(4);
+    pasteFiles(input, [new File([new Uint8Array([1])], 'sixth.png', { type: 'image/png' })]);
+    for (let attempt = 0; attempt < 50 && composerChips().length < 6; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(composerChips()).toHaveLength(6);
+    expect(byClass('.composer-attachment-error', 'p').hidden).toBe(true);
 });
 
 it('removes only the failed chip/marker when one read cannot be validated', async () => {
