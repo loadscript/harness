@@ -85,14 +85,14 @@ const WELCOME = (epoch = 'e1'): WsServerMessage => ({
     epoch,
     at: 1_700_000_000_000,
     limits: {
-        subscriptions_per_connection: 64,
+        subscriptions_per_connection: 9007199254740991,
         ops_per_update_frame: 32,
         delta_chars_per_append_op: 2000,
         events_per_update_frame: 16,
         ids_per_invalidation_frame: 64,
-        max_client_frame_bytes: 16384,
+        max_client_frame_bytes: 9007199254740991,
         max_server_frame_bytes: 65536,
-        client_messages_per_second: 32,
+        client_messages_per_second: 9007199254740991,
         heartbeat_interval_ms: 15000,
         heartbeat_timeout_intervals: 3,
         heartbeat_timeout_close_code: 4408,
@@ -102,7 +102,7 @@ const WELCOME = (epoch = 'e1'): WsServerMessage => ({
         send_queue_bytes: 1048576,
         sustained_stall_ms: 10000,
         ack_timeout_ms: 5000,
-        revision_records_per_state: 20
+        revision_records_per_state: 21
     }
 });
 
@@ -350,6 +350,26 @@ describe('harness stream client', () => {
         expect(probe.closeCode).toBe(1000);
         expect(client.status()).toBe('closed');
         expect(client.subscriptions()).toEqual([]);
+    });
+
+    it('sends an outgoing frame larger than 16 KiB instead of applying a client-side cap', () => {
+        const probe = createProbe();
+        const client = createHarnessStream({ socketFactory: () => probe });
+
+        client.connect();
+        probe.onopen?.();
+        probe.deliver(WELCOME());
+
+        // `bye.reason` is an unbounded string in the contract, so a >16 KiB reason is a
+        // frame the server's unbounded `max_client_frame_bytes` can carry. The client
+        // must hand it to the socket verbatim: no 16,384-character guard exists.
+        const reason = 'x'.repeat(20_000);
+        client.close(reason);
+
+        expect(probe.sent).toHaveLength(1);
+        expect(probe.sent[0]).toBe(JSON.stringify({ type: 'bye', reason }));
+        expect(framesOf(probe)).toEqual([{ type: 'bye', reason }]);
+        expect(probe.closeCode).toBe(1000);
     });
 
     it('keeps working when the server refuses one subscription', () => {

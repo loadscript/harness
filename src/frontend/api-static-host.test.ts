@@ -8,8 +8,8 @@
 // origin-relative `/api`, so every request landed on github.io's 404 HTML page and
 // the UI reported "The harness server returned a non-JSON response". The fix is the
 // compiled local/LAN chain in ./deployment.ts, probed in order by `ensureApiRoot`
-// (localhost first, then the standard LAN host), plus the https-Pages entry in the
-// service's Origin gate.
+// (localhost first, then the standard LAN host). The harness transport accepts the
+// resulting cross-origin calls with wildcard CORS; it has no Origin gate.
 //
 // This file runs on a Pages URL (the docblock on line 1), because the whole
 // behaviour is keyed on the page's own host: jsdom's `location` cannot be
@@ -323,8 +323,8 @@ describe('a pinned root on a Pages host', () => {
         // The dialog's "Harness server URL" outranks the Pages chain, and a host that is
         // NEITHER same-origin NOR loopback is still accepted: the value was typed into
         // this browser, so the provider key goes where the reader chose. Whether that
-        // host actually answers is the service Origin gate's and the browser's decision,
-        // not the resolver's.
+        // host actually answers is the network path's, the harness transport's wildcard
+        // CORS and the browser's decision, not the resolver's.
         localStorage.setItem(API_ROOT_STORAGE_KEY, 'https://harness.example.test/v1/harness');
         const calls = stubGateways([STATIC_API_CANDIDATES[0]]);
 

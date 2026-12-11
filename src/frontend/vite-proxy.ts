@@ -22,19 +22,17 @@
 //
 // LAN development (R7/R8): the dev server binds the dual-stack wildcard, so a
 // phone/another machine loads the page from `http://<LAN-IP>:<printed port>/`. The
-// browser then
-// sends its own non-loopback `Origin` to Vite, and Vite's server-to-server proxy
-// request would forward that Origin while `changeOrigin` rewrites Host to the
-// target. The harness service gate (../server/service.ts, `isAllowedOrigin`)
-// requires Origin host === request Host, so the forwarded LAN Origin was a 403.
+// browser then sends its own non-loopback `Origin` to Vite, and Vite's
+// server-to-server proxy request would forward that Origin while `changeOrigin`
+// rewrites Host to the target.
 //
-// The proxy therefore stamps the TARGET origin on every outgoing request. Host
-// and Origin then agree at the service (or standalone API) and the existing gate
-// passes without relaxing it. This header rewrite is local to the Vite proxy: it
-// does not broaden the service's Origin/CORS trust, and a browser outside this
-// proxy still gets the original gate. Do not remove this when changing the
-// target: any HARNESS_DEV_API mount (http or https, any host/port) must stamp its
-// own `URL.origin` so origin and Host stay a pair.
+// The harness transport has NO inbound Origin gate: it accepts every Origin and
+// answers with wildcard CORS. Stamping the TARGET origin on an outgoing request is
+// therefore not required for admission, but the proxy keeps doing it so a
+// proxied request still presents a Host/Origin pair to any downstream hop that
+// inspects them (and so the Vite path stays byte-compatible with the previous
+// behavior). Do not remove this when changing the target: any HARNESS_DEV_API
+// mount (http or https, any host/port) must stamp its own `URL.origin`.
 export const DEFAULT_DEV_API = 'http://127.0.0.1:5000/v1/harness';
 
 // LAN + loopback opt-in for `yarn dev:frontend` (R7, R11). Lives beside the proxy
@@ -85,7 +83,8 @@ export type ApiProxy = {
     // Rewrites the outgoing Host header to the target (http-proxy semantics).
     changeOrigin: boolean;
     // Overrides request headers on the proxied request. `origin` is the target's
-    // URL.origin, making the request same-origin for the harness gate.
+    // URL.origin, keeping Host/Origin paired; the harness has no Origin gate, so
+    // this is downstream-hop hygiene rather than an admission requirement.
     headers: { origin: string };
     // Proxy the HTTP upgrade as well. Without this the REST reads work and the
     // realtime plane silently does not: `GET /v1/harness/stream` is an Upgrade

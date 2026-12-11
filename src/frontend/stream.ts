@@ -264,19 +264,17 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
     const send = (message: WsClientMessage): boolean => {
         if (socket === undefined || current !== 'open') return false;
 
-        // The contract bounds a CLIENT frame (`max_client_frame_bytes: 16384`);
-        // every frame this client sends is a control frame far below it, so the
-        // check is a guard against a future caller, not a routine cost.
-        const text = JSON.stringify(message);
-        if (text.length > 16384) return false;
-
+        // NO client-side frame-size guard. The contract's shipped
+        // `max_client_frame_bytes` is the largest exact integer and the server does
+        // not refuse a client frame for size, so the browser may send any frame the
+        // JS runtime can serialize and the transport can carry. The only failures
+        // reported here are serialization and transport exceptions; both return
+        // false and leave recovery to the close handler and reconnect path.
         try {
-            socket.send(text);
+            socket.send(JSON.stringify(message));
 
             return true;
         } catch {
-            // A socket that throws on send is a dead socket: the close handler and
-            // the reconnect path own the recovery.
             return false;
         }
     };
@@ -759,10 +757,11 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
                 // ATELY, in front of the backoff timer that is already pending, and each
                 // pane that mounted (or re-expanded) during the outage started another
                 // connection attempt. That is the reconnect storm this client's own
-                // comment says it exists to avoid, and the burst the server prices at 32
-                // messages/second (`connection.ts:305`, close 4429). The registration is
-                // queued instead; `scheduleReconnect` is a no-op while the timer is
-                // pending and is the safety net when it is not.
+                // comment says it exists to avoid, and a burst a deployment-retuned
+                // `client_messages_per_second` budget would price (close 4429; the
+                // shipped default is unbounded). The registration is queued instead;
+                // `scheduleReconnect` is a no-op while the timer is pending and is the
+                // safety net when it is not.
                 scheduleReconnect();
             } else open();
 

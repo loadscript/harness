@@ -57,8 +57,9 @@
 // a loopback host, or one of the compiled chain entries (../shared/origin.ts).
 // Source 2 is typed by this browser's own user into the in-app dialog (it can never
 // arrive through a link) and source 4 is compiled in by the operator, so both may
-// name another origin — the service's own Origin/CORS gate and the mixed-content
-// rule are what decide whether that host actually answers. A SAVED value outranks
+// name another origin — the harness transport's wildcard CORS, the network path
+// and the browser's mixed-content rule are what decide whether that host
+// actually answers (there is no inbound Origin gate). A SAVED value outranks
 // source 4 on purpose: an operator-built bundle with a baked-in `VITE_HARNESS_API`
 // must still be re-pointable from the UI without a rebuild.
 

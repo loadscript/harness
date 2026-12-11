@@ -8,7 +8,7 @@
 // and returned GitHub's 404 HTML page: the UI booted, then reported
 // "The harness server returned a non-JSON response". A relative root can never
 // work there, because the API is a separate process on a separate machine/port by
-// design (see ../server/service.ts).
+// design (the gateway serves `/v1/harness`; this package is the browser client).
 //
 // THE RULE: when the page is loaded from a GitHub Pages host and the operator has
 // not pinned a root (`?apiRoot=`, injected config, or build-time
@@ -35,12 +35,13 @@
 // resolved root).
 //
 // CROSS-ORIGIN REQUIREMENTS the client cannot satisfy alone:
-//   - CORS + Private Network Access: the service loader installs
-//     `cors({ origin: '*', allowHeaders: '*' })` and stamps
-//     `Access-Control-Allow-Private-Network: true` on every response, so the
-//     preflight for the `X-Harness-Client` header is answered;
-//   - the harness Origin gate (../server/service.ts) must accept a GitHub Pages
-//     Origin — it does, via `isPagesOrigin` in ../shared/origin.ts;
+//   - CORS + Private Network Access: the harness transport answers every Origin
+//     with literal wildcard CORS (`Access-Control-Allow-Origin: *`, no
+//     credentials) and stamps `Access-Control-Allow-Private-Network: true` on
+//     every real response and preflight, so a Pages page can call it;
+//   - there is NO inbound Origin gate or allowlist: the harness accepts an
+//     https GitHub Pages Origin exactly like every other Origin, and no
+//     `isPagesOrigin` server predicate exists or is consulted;
 //   - MIXED CONTENT: Pages serves this UI over HTTPS while the harness serves
 //     plain HTTP. Browsers exempt `localhost`/`127.0.0.1` (potentially
 //     trustworthy), but Chrome blocks an HTTPS page fetching a plain-HTTP LAN

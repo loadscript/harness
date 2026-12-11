@@ -2635,8 +2635,8 @@ export interface CancelSessionResult {
 }
 
 /**
- * One waiting task. The prompt is a bounded PREVIEW with the exact recorded length, because a hundred queued
- * 200k-character prompts must not make a queue panel a multi-megabyte read.
+ * One waiting task. The prompt is a bounded PREVIEW with the exact recorded length, because a backlog
+ * of very long prompts must not make a queue panel a multi-megabyte read.
  * Closed object: the server sends no property outside this set (additionalProperties: false).
  */
 export interface QueuedTask {

@@ -1,16 +1,16 @@
-// Shared origin policy for the harness HTTP boundary.
+// Shared origin policy for the harness CLIENT.
 //
-// One definition, several callers that must not drift:
-//   - server/service.ts — decides which browser `Origin` may call the service
-//     mount at all (the service loader's CORS is permissive, so this is the
-//     boundary);
+// There is NO inbound Origin gate on the harness transport: it accepts every
+// Origin (missing, `null`, malformed and repeated included) and answers with
+// literal wildcard CORS. What remains here is outbound trust plus static-host
+// detection, and one definition keeps those callers from drifting:
 //   - src/frontend/api.ts — decides which ABSOLUTE API root a runtime source
 //     (?apiRoot= or an injected __HARNESS_CONFIG__/meta value) may use. The UI
 //     posts the saved provider key to that root, so an arbitrary origin there
 //     would be a credential-exfiltration path;
-//   - both of those plus src/frontend/deployment.ts — decide whether a host is a
-//     GitHub Pages host, i.e. the static deployment of this UI with no API of its
-//     own (see ./isPagesHostname).
+//   - src/frontend/deployment.ts — decides whether a host is a GitHub Pages
+//     host, i.e. the static deployment of this UI with no API of its own (see
+//     ./isPagesHostname).
 //
 // Loopback is matched by URL.hostname, never by string prefix: values such as
 // "http://127.0.0.1.evil.test" or "http://localhost.attacker.test" must not
@@ -19,8 +19,6 @@
 // the frontend bundle can include it without pulling server dependencies.
 //
 // Cross-references:
-//   - ./service.ts — inbound Origin gate (same host as the request, loopback, or
-//     this package's GitHub Pages UI)
 //   - ../src/frontend/api.ts — outbound API-root gate for runtime overrides
 //   - ../src/frontend/deployment.ts — the local/LAN chain a Pages page dials
 
@@ -64,12 +62,12 @@ export const isTrustedRuntimeOrigin = (candidate: string, pageOrigin: string | u
 
 // A GitHub Pages host (`https://<user>.github.io/<repo>/`) is the static
 // deployment target of this package's UI (`.github/workflows/ci.yml` publishes
-// `src/frontend/dist` there). Two consumers must agree on what that host is:
-//   - src/frontend/api.ts — a Pages-hosted page has NO API on its own origin, so
-//     the client dials the compiled local/LAN service chain instead of the
-//     origin-relative `/api` fallback, which 404s on github.io;
-//   - src/server/service.ts — that same page must be allowed to call the service
-//     cross-origin, or the deployed UI only ever sees a 403.
+// `src/frontend/dist` there). src/frontend/api.ts is the consumer that matters:
+// a Pages-hosted page has NO API on its own origin, so the client dials the
+// compiled local/LAN service chain instead of the origin-relative `/api`
+// fallback, which 404s on github.io. The harness transport accepts that page's
+// cross-origin calls because it accepts every Origin — no server predicate
+// consumes these helpers.
 // The `github.io` zone is operated by GitHub, so a `*.github.io` origin is a
 // known static host — a user cannot register `github.io.attacker.test` the way
 // they can register `localhost.attacker.test`.
@@ -83,10 +81,11 @@ export const isPagesHostname = (hostname: string): boolean =>
 
 // True for an https GitHub Pages ORIGIN. HTTPS is required: Pages serves the
 // deployed UI over https only, so an `http://<user>.github.io` Origin is a
-// redirect artifact or a spoofed header, and the service gate must not widen for
-// it. The frontend's own page test is the hostname form above — a page cannot
-// spoof its own hostname, and the chain it dials is compiled into the bundle,
-// not derived from the scheme.
+// redirect artifact or a spoofed header. No server gate consumes this helper
+// now; it remains the shared definition of a Pages ORIGIN for an embedder that
+// wants one. The frontend's own page test is the hostname form above — a page
+// cannot spoof its own hostname, and the chain it dials is compiled into the
+// bundle, not derived from the scheme.
 export const isPagesOrigin = (origin: string | undefined): boolean => {
     if (origin === undefined || origin.length === 0) return false;
 

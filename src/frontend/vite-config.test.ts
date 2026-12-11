@@ -8,12 +8,13 @@
 //    `showOffline` could not render. The proxy key must only match the API mount.
 //
 // 2. With the dev server exposed to the LAN, a LAN browser sends a non-loopback
-//    Origin. `changeOrigin` rewrites Host to 127.0.0.1:5000, but the forwarded
-//    Origin stayed `http://<LAN-IP>:<port>`, so the harness service gate
-//    (../server/service.ts `isAllowedOrigin`) answered 403. The proxy now stamps
-//    the target origin on the outgoing request. The roundtrip test below starts a
-//    real Vite server on an ephemeral port against a loopback fixture and proves
-//    the fixture sees matching Host/Origin plus the rewritten path.
+//    Origin. The harness transport has NO inbound Origin gate now, so the old
+//    403 that motivated the rewrite cannot occur; the proxy still stamps the
+//    target origin on the outgoing request so Host/Origin stay paired for any
+//    downstream hop and the pre-existing wire shape is unchanged. The roundtrip
+//    test below starts a real Vite server on an ephemeral port against a loopback
+//    fixture and proves the fixture sees matching Host/Origin plus the rewritten
+//    path.
 //
 // 3. The bind was IPv4-only (`0.0.0.0`) while Vite printed
 //    `Local: http://localhost:<port>`. `dns.lookup('localhost')` returns `::1`
@@ -146,7 +147,8 @@ describe('vite API proxy', () => {
         expect(route.ws).toBe(true);
 
         // The outgoing Origin must equal the target origin; with changeOrigin
-        // rewriting Host, this is what makes the harness gate see same-origin.
+        // rewriting Host, Host/Origin stay paired for a downstream hop. The harness
+        // itself has no Origin gate and accepts either pair.
         expect(route.headers).toEqual({ origin: 'http://127.0.0.1:5000' });
 
         // The browser dials the canonical path and the target's mount is the service
