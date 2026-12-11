@@ -24,13 +24,19 @@
 //    both loopback families and the LAN address. The roundtrip test dials both
 //    loopback addresses with a `localhost` Host header, exactly as a browser on
 //    this machine does.
+//
+// 4. (S-T2) The dev server fell forward off :5180 when the port was busy. In this
+//    monorepo the next free port may be Chat's assigned :5182, so a harness dev
+//    server could quietly occupy another app's port. `server.strictPort` is now
+//    true; the last test loads the REAL config through Vite's own loader and pins
+//    that guard (plus the unchanged proxy and non-strict preview).
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createServer as createViteServer } from 'vite';
+import { createServer as createViteServer, resolveConfig } from 'vite';
 import {
     API_PROXY_KEY,
     DEFAULT_DEV_API,
@@ -39,6 +45,11 @@ import {
     createApiProxy,
     createApiProxyRoutes
 } from './vite-proxy';
+
+// S-T2: the strict-port guard is asserted against the REAL `vite.config.ts`,
+// loaded through Vite's own config loader below (`resolveConfig`) because a
+// plain import of the config cannot resolve its `import.meta.url` root (see
+// ./vite-proxy.ts:41-44). No module-scope import of the config here.
 
 // Every test that starts real servers removes its cache directory. The array is
 // only populated by helper code that reached the start step, so a failed setup
@@ -162,6 +173,45 @@ describe('vite API proxy', () => {
         expect(proxy.rewrite('/v1/harness/sessions')).toBe('/custom/api/sessions');
         expect(proxy.rewrite('/v1/harness')).toBe('/custom/api');
     });
+});
+
+// S-T2: the dev server must claim :5180 or fail. Vite's default is to fall
+// forward to the next free port when the requested one is busy, which in this
+// monorepo can be the Chat UI's assigned :5182 — the wrong app on the wrong
+// port, silently. `strictPort` turns that into a startup error. Preview is
+// deliberately unchanged (loopback, non-strict), so it is asserted here too.
+describe('the generic dev-server port', () => {
+    it('refuses to fall forward off :5180 so it cannot occupy the chat port', async () => {
+        // Load the REAL vite.config.ts through Vite's own config loader. A plain
+        // `import './vite.config'` cannot see a file-scheme `import.meta.url`
+        // (see the note in ./vite-proxy.ts:41-44), which is why the sibling
+        // tests import constants; `resolveConfig` is the loader `vite` itself
+        // runs for `yarn dev:frontend`, so this asserts what that command gets.
+        // The path comes from `import.meta.dirname` (a real path string) rather
+        // than a URL: jsdom's `URL` class is not Node's, and `fileURLToPath`
+        // refuses it even for a file-scheme href.
+        const configFile = join(import.meta.dirname, 'vite.config.ts');
+        const resolved = await resolveConfig({ configFile, logLevel: 'silent' }, 'serve');
+
+        expect(resolved.server.host).toBe(DEV_SERVER_HOST);
+        expect(resolved.server.port).toBe(5180);
+        expect(resolved.server.strictPort).toBe(true);
+
+        // The rest of the dev server is untouched: one canonical `/v1/harness`
+        // proxy route with the default target, Host header rewrite and WS upgrade.
+        expect(resolved.server.proxy?.[API_PROXY_KEY]).toMatchObject({
+            target: 'http://127.0.0.1:5000',
+            changeOrigin: true,
+            ws: true,
+            headers: { origin: 'http://127.0.0.1:5000' }
+        });
+
+        // Preview keeps the old behavior: loopback, port 5180, non-strict
+        // (Vite would otherwise inherit `server.strictPort`).
+        expect(resolved.preview.host).toBe('localhost');
+        expect(resolved.preview.port).toBe(5180);
+        expect(resolved.preview.strictPort).toBe(false);
+    }, 30_000);
 });
 
 describe('dev server dual-stack LAN binding', () => {

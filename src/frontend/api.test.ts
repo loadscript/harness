@@ -32,6 +32,12 @@
 // (like the build-time value), it outranks that value and the injected config, and only
 // `?apiRoot=` still beats it.
 //
+// S-T2: and the additive `pinApiRoot` seam a host app (the standalone Chat UI) calls
+// after resolving its OWN root — it overrides every source above without writing
+// storage or changing the default ladder. Its tests sit between the saved-setting
+// block and the transport block below; `./api-static-host.test.ts` owns the Pages
+// probe-suppression half.
+//
 // Run: npx vitest run --config src/frontend/vitest.config.ts api.test.ts
 
 import { HARNESS_PAGE_LIMIT, HARNESS_ROUTES } from '../shared/harness-api';
@@ -477,6 +483,146 @@ describe('the saved server URL', () => {
         localStorage.setItem(API_ROOT_STORAGE_KEY, ' /v1/harness/ ');
         module = await import('./api');
         expect(module.API_ROOT).toBe('/v1/harness');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// The additive in-memory pin (S-T2) — a host app's already-resolved root
+// ---------------------------------------------------------------------------
+//
+// `pinApiRoot` is for the standalone Chat UI: it resolves its OWN root (its port,
+// its storage key) and then hands that root to THIS module's shared transport.
+// These tests pin the two halves that matter here:
+//   1. the pin outranks every source of the generic ladder (query, saved, injected,
+//      build-time) and moves REST + WebSocket together;
+//   2. it is strictly in-memory: no generic (and therefore no host-app) storage
+//      key is read or written, so a plain Harness UI page keeps its ladder.
+// The Pages-host half (no :5000 probe after a pin) is in ./api-static-host.test.ts.
+
+describe('pinApiRoot', () => {
+    it('pins an absolute root over query/saved/injected/build-time and moves REST and WS together', async () => {
+        // Seed all four ladder sources at once. The query root wins the ordinary
+        // ladder (step 1), which the first assertion proves before the pin runs.
+        window.history.replaceState(null, '', '/?apiRoot=http%3A%2F%2F127.0.0.1%3A5001%2Fv1%2Fharness');
+        localStorage.setItem(API_ROOT_STORAGE_KEY, 'https://saved.example.test/v1/harness');
+        (globalThis as { __HARNESS_CONFIG__?: { apiRoot?: string } }).__HARNESS_CONFIG__ = {
+            apiRoot: 'http://127.0.0.1:5002/v1/harness'
+        };
+        vi.stubEnv('VITE_HARNESS_API', 'https://built.example.test/v1/harness');
+
+        serve({
+            'GET https://chat.example.test:5182/v1/harness/health': { ok: true, sessions: 0, epoch: 'pin' }
+        });
+
+        const module = await import('./api');
+        expect(module.API_ROOT).toBe('http://127.0.0.1:5001/v1/harness');
+
+        // Whitespace and trailing slashes normalize exactly as a saved setting does;
+        // an absolute origin+path is the pinned root.
+        expect(module.pinApiRoot('  https://chat.example.test:5182/v1/harness///  ')).toBe(
+            'https://chat.example.test:5182/v1/harness'
+        );
+        expect(module.API_ROOT).toBe('https://chat.example.test:5182/v1/harness');
+
+        // The live binding every surface reads: REST URL, socket URL, candidates.
+        expect(module.apiUrl(HARNESS_ROUTES.health())).toBe(
+            'https://chat.example.test:5182/v1/harness/health'
+        );
+        expect(module.streamSocketUrl()).toBe('wss://chat.example.test:5182/v1/harness/stream');
+        expect(module.apiRootCandidates()).toEqual([]);
+
+        // …and the shared fetch transport really dials it.
+        expect(await module.getHealth()).toEqual({ ok: true, sessions: 0, epoch: 'pin' });
+        expect(calls).toEqual([
+            {
+                method: 'GET',
+                url: 'https://chat.example.test:5182/v1/harness/health',
+                body: undefined,
+                keepalive: undefined
+            }
+        ]);
+
+        // In-memory only: the generic saved setting is neither replaced nor cleared,
+        // and no second (host-app) key was written.
+        expect(localStorage.getItem(API_ROOT_STORAGE_KEY)).toBe(
+            'https://saved.example.test/v1/harness'
+        );
+        expect(localStorage.length).toBe(1);
+    });
+
+    it('normalizes a relative pin and derives the socket from this page origin', async () => {
+        localStorage.setItem(API_ROOT_STORAGE_KEY, 'https://saved.example.test/v1/harness');
+        serve({ 'GET /v1/harness/health': { ok: true, sessions: 0, epoch: 'relative-pin' } });
+
+        const module = await import('./api');
+        expect(module.API_ROOT).toBe('https://saved.example.test/v1/harness');
+
+        expect(module.pinApiRoot(' /v1/harness/// ')).toBe('/v1/harness');
+        expect(module.API_ROOT).toBe('/v1/harness');
+        expect(module.apiUrl(HARNESS_ROUTES.health())).toBe('/v1/harness/health');
+
+        // Root-relative pins upgrade on THIS page's origin, exactly like the
+        // unpinned relative default does (see the transport tests below).
+        const origin = window.location.origin;
+        const scheme = origin.startsWith('https:') ? 'wss:' : 'ws:';
+        expect(module.streamSocketUrl()).toBe(
+            `${scheme}//${origin.slice(origin.indexOf('//') + 2)}/v1/harness/stream`
+        );
+
+        expect(await module.getHealth()).toEqual({ ok: true, sessions: 0, epoch: 'relative-pin' });
+        expect(calls.map((call) => call.url)).toEqual(['/v1/harness/health']);
+
+        // Again: the saved generic setting stays byte-for-byte, no new key appears.
+        expect(localStorage.getItem(API_ROOT_STORAGE_KEY)).toBe(
+            'https://saved.example.test/v1/harness'
+        );
+        expect(localStorage.length).toBe(1);
+    });
+
+    it('overrides a meta-injected root (the other spelling of ladder step 3)', async () => {
+        // `injectedRoot` reads `<meta name="harness-api-root">` when the global is
+        // absent. The combined test above seeds the global; this one pins over the
+        // meta element, so both server-injection forms are covered.
+        const meta = document.createElement('meta');
+        meta.name = 'harness-api-root';
+        meta.content = 'http://127.0.0.1:5003/v1/harness';
+        document.head.append(meta);
+
+        try {
+            const module = await import('./api');
+            expect(module.API_ROOT).toBe('http://127.0.0.1:5003/v1/harness');
+
+            expect(module.pinApiRoot('http://127.0.0.1:5182/v1/harness')).toBe(
+                'http://127.0.0.1:5182/v1/harness'
+            );
+            expect(module.API_ROOT).toBe('http://127.0.0.1:5182/v1/harness');
+            expect(module.apiUrl(HARNESS_ROUTES.health())).toBe(
+                'http://127.0.0.1:5182/v1/harness/health'
+            );
+        } finally {
+            meta.remove();
+        }
+    });
+
+    it('pins the canonical fallback for a blank value and refuses an invalid value without moving the root', async () => {
+        localStorage.setItem(API_ROOT_STORAGE_KEY, '/saved/path');
+
+        const module = await import('./api');
+        expect(module.API_ROOT).toBe('/saved/path');
+
+        // Blank follows `normalizeApiRoot`'s documented blank-value convention: the
+        // canonical fallback, never "keep whatever the ladder happened to resolve".
+        expect(module.pinApiRoot('   ')).toBe(CANONICAL);
+        expect(module.API_ROOT).toBe(CANONICAL);
+
+        // A refused pin must not half-move the module: normalization runs first, so
+        // the root and the (empty) chain are exactly what the blank pin left.
+        expect(() => module.pinApiRoot('//evil.example/api')).toThrow(
+            'A relative API root must start with a single "/".'
+        );
+        expect(module.API_ROOT).toBe(CANONICAL);
+        expect(module.apiRootCandidates()).toEqual([]);
+        expect(localStorage.getItem(API_ROOT_STORAGE_KEY)).toBe('/saved/path');
     });
 });
 

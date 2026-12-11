@@ -29,12 +29,16 @@
 // an IPv4-only bind made the printed `Local` line lie: either ECONNREFUSED, or —
 // when another process already held `::1:<port>` — that other server's 404 while
 // the LAN URL kept working. Both families must reach this listener, not just the
-// LAN address. When :5180 is busy on every family Vite tries the next free port
-// (commonly :5181), so use the printed port rather than assuming 5180; if
-// `Local` and `Network` disagree about whether the page loads, a foreign
-// process is squatting one address family on that port (README “LAN
-// development” has the one-line check). Preview is intentionally unchanged
-// (loopback): only the dev workflow is LAN-facing.
+// LAN address. The port is STRICT (see `strictPort` below): when :5180 is busy
+// Vite now FAILS instead of falling forward to the next free port, because the
+// next free port may be assigned to another app in this monorepo — the Chat UI
+// owns :5182, so a silent fall-forward would squat a port this package must
+// never serve. Start the process holding :5180, or stop it; do not "just use
+// the printed port". If `Local` and `Network` disagree about whether the page
+// loads, a foreign process is squatting one address family on that port
+// (README “LAN development” has the one-line check). Preview is intentionally
+// unchanged (loopback, and it may still fall forward): only the dev workflow is
+// LAN-facing.
 //
 // Exposing Vite also exposes the no-auth, unsandboxed harness API through its
 // `/api` proxy. Keep this on a trusted network and allow the port only there;
@@ -88,11 +92,18 @@ export default defineConfig({
     // answers the UI and proxies its `/api` calls; it never starts a server.
     // `host: '::'` is the LAN opt-in (R7/R11) and a dual-stack wildcard, so the
     // same listener answers `localhost` (::1), `127.0.0.1` and the LAN IPv4
-    // address. Vite still falls forward from :5180 when that port is busy and
-    // prints the real Network URL.
+    // address.
+    //
+    // `strictPort: true`: FAIL when :5180 is taken instead of silently falling
+    // forward. The next free port is not ours to take — the Chat UI is assigned
+    // :5182, so a fall-forward past a busy :5180/:5181 would make `yarn
+    // dev:frontend` serve THIS harness bundle on Chat's port. A startup error is
+    // the honest outcome; the proxy target and every other setting stay as they
+    // were.
     server: {
         host: DEV_SERVER_HOST,
         port: 5180,
+        strictPort: true,
         proxy: apiProxyRoutes
     },
     // Vite preview inherits `server.host` when `preview.host` is unset, so pin
@@ -106,6 +117,12 @@ export default defineConfig({
     preview: {
         host: 'localhost',
         port: 5180,
+        // Vite's preview resolver inherits `server.strictPort` when the preview
+        // value is unset, which would silently make preview strict too. Preview
+        // is intentionally unchanged (see the DEV BINDING note above): it keeps
+        // its old fall-forward behavior even though the dev server above is now
+        // strict.
+        strictPort: false,
         proxy: apiProxyRoutes
     }
 });

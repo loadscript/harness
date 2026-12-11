@@ -45,6 +45,12 @@
 //      `http://localhost:8180` therefore talks to `http://localhost:8180/v1/harness`
 //      with no configuration at all, which is the default the dialog shows.
 //
+// The ladder above is the DEFAULT resolution. A host app that owns its own root
+// resolution (the standalone Chat app) may call `pinApiRoot` BEFORE its first
+// request; the pin outranks every source above, drops the static chain, and writes
+// no setting (see the pin's block below `apiRootCandidates`). Without that call the
+// ladder and the static-host behavior are exactly what they have always been.
+//
 // TRUST: sources 1 and 3 are RUNTIME and therefore untrusted. The UI posts the
 // provider key saved in this browser to whatever root it resolves, so an absolute
 // root from a query string or injected config must be same-origin with the page,
@@ -526,12 +532,75 @@ const initialRoot = resolveRoot();
 // value, and an ESM live binding means importers observe the move too.
 export let API_ROOT = initialRoot.root;
 
-const staticCandidates = initialRoot.candidates;
+// `let`, not `const`: `pinApiRoot` clears the chain when a host app pins an
+// already-resolved root. Everything else only reads it.
+let staticCandidates = initialRoot.candidates;
 
 // The chain this page probes, in order, or `[]` when its root is pinned and
 // nothing is probed. The startup/offline panes render it so a failure names every
 // host that was tried, not just the one the last request went to.
 export const apiRootCandidates = (): readonly string[] => staticCandidates ?? [];
+
+// ---------------------------------------------------------------------------
+// The explicit in-memory pin — the seam a host app uses for its OWN root
+// ---------------------------------------------------------------------------
+//
+// WHY THIS EXISTS (and why it is additive): the generic ladder above is a browser
+// setting, not a host-app API. A standalone app (the Chat UI) resolves its own
+// server root — a different port, a LAN host, its own storage key — and only then
+// needs THIS module's shared transport to dial that root. Without a seam its only
+// choices were `?apiRoot=`/storage/env, i.e. changing the generic behavior for
+// every consumer of the bundle. `pinApiRoot` is the opt-in alternative: it moves
+// the already-live binding, exactly as `ensureApiRoot` does when a probe wins.
+//
+// WHAT IT TOUCHES: only this module's in-memory transport state.
+//   - `API_ROOT` is set to the NORMALIZED root, so `request`/`requestResource`,
+//     `apiUrl`, the socket URL `./stream.ts` derives through `streamSocketUrl`,
+//     and the REST root every other exported read uses move together (ESM live
+//     binding).
+//   - the static-host chain is CLEARED, so a later `ensureApiRoot` /
+//     `loadBootstrap` on a Pages host returns immediately instead of probing the
+//     generic local/LAN :5000 candidates and replacing the pin. `ensureApiRoot`
+//     treats `undefined` candidates as "this root is explicit" (see its guard).
+//     No request is made by the pin itself or by that later call.
+//   - NOTHING is persisted: neither the generic `API_ROOT_STORAGE_KEY` nor any
+//     host-app storage key is read or written. A reload goes through the ordinary
+//     ladder again unless the host app persists its own root and pins again.
+//
+// NORMALIZATION: `normalizeApiRoot` with `FALLBACK_ROOT` — the same syntax-only
+// rule `?apiRoot=` and the saved setting pass (trailing slashes stripped, absolute
+// http(s) origins canonicalized). A blank value pins the canonical `/v1/harness`
+// fallback (the helper's documented blank-value convention), never "leave the
+// current root". An INVALID value throws before any state changes, so a failed pin
+// leaves the ladder's root and the probe chain untouched.
+//
+// LIMITATION — ONE PAGE, ONE ROOT: this transport is module-global; every REST
+// helper and `streamSocketUrl` read the same `API_ROOT`, and there is no per-client
+// instance. Pinning is therefore intended for ONE app that owns root resolution
+// and pins before its requests start (the standalone Chat app). It is NOT a client
+// factory: two independently rooted embedded clients cannot coexist in one module
+// graph — a second pin moves the first client too. That limitation is pre-existing
+// (the browser's transport was always a singleton); do not solve it here.
+//
+// Pinned by ./api.test.ts (override/normalization/storage) and
+// ./api-static-host.test.ts (Pages probe suppression). The next worker (Chat) is
+// the caller; the generic Harness UI never calls this.
+export const pinApiRoot = (value: string): string => {
+    // Normalize FIRST: a throwing value must not leave the module half-pinned.
+    const root = normalizeApiRoot(value, FALLBACK_ROOT);
+
+    // The live binding every URL builder already reads (see `url` above).
+    API_ROOT = root;
+
+    // Clearing the chain is what makes the pin final for the static-host path:
+    // `ensureApiRoot` returns `API_ROOT` without a probe when candidates are
+    // `undefined`, and `apiRootCandidates()` stops advertising the replaced :5000
+    // chain to the offline pane. The exported `STATIC_API_CANDIDATES` constant in
+    // ./deployment.ts is deliberately untouched.
+    staticCandidates = undefined;
+
+    return root;
+};
 
 // One path segment per call: every route in this module comes from
 // `HARNESS_ROUTES`, whose builders already include the canonical root. The

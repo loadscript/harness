@@ -26,6 +26,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     HARNESS_PAGE_LIMIT,
+    HARNESS_ROUTES,
     HARNESS_SERVICE_CAPABILITIES,
     HARNESS_SERVICE_LIMITS
 } from '../shared/harness-api';
@@ -360,5 +361,80 @@ describe('a pinned root on a Pages host', () => {
         expect(module.API_ROOT).toBe('https://api.example.test/v1/harness');
         expect(await module.ensureApiRoot()).toBe('https://api.example.test/v1/harness');
         expect(calls).toEqual([]);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// The additive in-memory pin (S-T2) — the Chat host app's own root on Pages
+// ---------------------------------------------------------------------------
+//
+// The generic chain above targets the :5000 gateway and must keep doing so when
+// nothing pins. These tests are the OPPOSITE half of ./api.test.ts: a host app
+// (standalone Chat) resolves its OWN root and pins it before the first request,
+// so a Pages page must not later be "helped" by probing :5000 and silently
+// replacing that root. `pinApiRoot` clears the chain; `ensureApiRoot` then
+// returns immediately and `apiRootCandidates` stops advertising the old hosts.
+
+describe('pinApiRoot on a Pages host', () => {
+    it('replaces the chain before the probe and makes ensureApiRoot a no-op', async () => {
+        // The first :5000 gateway WOULD answer, which is what makes the empty
+        // `calls` assertion meaningful: the probe was disabled, not merely failed.
+        const calls = stubGateways([STATIC_API_CANDIDATES[0]]);
+        const module = await import('./api');
+
+        expect(module.API_ROOT).toBe(STATIC_API_CANDIDATES[0]);
+        expect(module.apiRootCandidates()).toEqual(STATIC_API_CANDIDATES);
+
+        expect(module.pinApiRoot('http://127.0.0.1:5182/v1/harness/')).toBe(
+            'http://127.0.0.1:5182/v1/harness'
+        );
+        expect(module.API_ROOT).toBe('http://127.0.0.1:5182/v1/harness');
+        // The replaced chain is no longer advertised to the offline pane.
+        expect(module.apiRootCandidates()).toEqual([]);
+        // And the static-host failover now returns the pin without a request.
+        expect(await module.ensureApiRoot()).toBe('http://127.0.0.1:5182/v1/harness');
+        expect(calls).toEqual([]);
+
+        // The pin never writes the generic setting on this host either.
+        expect(localStorage.getItem(API_ROOT_STORAGE_KEY)).toBeNull();
+    });
+
+    it('moves a root the probe already selected and stops further probing', async () => {
+        // The pin must override an already-MOVED root too, not just the initial
+        // first-candidate default: `ensureApiRoot` may have run during boot.
+        const live = STATIC_API_CANDIDATES[1];
+        const calls = stubGateways([live]);
+        const module = await import('./api');
+
+        expect(await module.ensureApiRoot()).toBe(live);
+        expect(calls).toEqual([`${STATIC_API_CANDIDATES[0]}/health`, `${live}/health`]);
+
+        const pinned = module.pinApiRoot('http://127.0.0.1:5182/v1/harness');
+        expect(module.API_ROOT).toBe(pinned);
+        expect(module.apiRootCandidates()).toEqual([]);
+        expect(await module.ensureApiRoot()).toBe(pinned);
+
+        // Still the two probes from BEFORE the pin: the replaced chain is not
+        // re-walked (a second walk would add the chain's health URLs again).
+        expect(calls).toEqual([`${STATIC_API_CANDIDATES[0]}/health`, `${live}/health`]);
+    });
+
+    it('sends REST traffic to the pin and leaves every :5000 candidate untouched', async () => {
+        // The stub answers only the generic candidate; the pin names a different
+        // host, so a request that still went to the chain would SUCCEED and fail
+        // the call assertion below.
+        const calls = stubGateways([STATIC_API_CANDIDATES[0]]);
+        const module = await import('./api');
+
+        const pinned = module.pinApiRoot('https://chat.example.test/v1/harness');
+        expect(module.apiUrl(HARNESS_ROUTES.health())).toBe(`${pinned}/health`);
+        expect(module.streamSocketUrl()).toBe('wss://chat.example.test/v1/harness/stream');
+
+        await expect(module.getHealth()).rejects.toThrow(
+            'The harness server is unreachable: Failed to fetch'
+        );
+
+        // Exactly one request, aimed at the pin: no candidate health probe ran.
+        expect(calls).toEqual([`${pinned}/health`]);
     });
 });
