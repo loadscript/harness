@@ -13120,8 +13120,9 @@ const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanu
     let listed: SessionSummary[];
 
     try {
-        // 100 is the contract's page maximum (../shared/harness-api.ts HARNESS_PAGE_LIMIT),
-        // so a large conversation set costs the fewest round trips the server allows.
+        // 100 is this caller's explicit page size: the contract's HARNESS_PAGE_LIMIT has no
+        // practical maximum, and this walk still follows cursors, so a large conversation set
+        // costs a bounded number of round trips without asking for the whole collection at once.
         listed = await listAllSessions({ harness: name, limit: 100 });
     } catch (error) {
         // Non-destructive failure: no session DELETE and no harness DELETE have been sent.

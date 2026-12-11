@@ -48,7 +48,7 @@ export const HARNESS_EPOCH_HEADER = 'X-Harness-Epoch';
 export const HARNESS_REVISION_HEADER = 'X-Harness-Revision';
 
 /** Paging bounds for every paginated route, from `components.parameters.Limit`. */
-export const HARNESS_PAGE_LIMIT = { min: 1, default: 25, max: 100 } as const;
+export const HARNESS_PAGE_LIMIT = { min: 1, default: 25, max: 9007199254740991 } as const;
 
 /** Every path template in the contract, keyed by a generated route id. The router side mounts these. */
 export const HARNESS_PATH_TEMPLATES = {
@@ -217,7 +217,7 @@ export const HARNESS_ROUTES = {
 /** Contract limits published by `GET ${HARNESS_API_ROOT}` (spec example = the numbers in force). */
 export const HARNESS_SERVICE_LIMITS = {
     input_chars: 9007199254740991,
-    pending_tasks: 100,
+    pending_tasks: 9007199254740991,
     thread_records: 256,
     attachments_per_turn: 9007199254740991,
     attachment_bytes: 9007199254740991,
@@ -228,7 +228,7 @@ export const HARNESS_SERVICE_LIMITS = {
     created_tools: 32,
     tool_result_bytes: 32768,
     page_limit_default: 25,
-    page_limit_max: 100,
+    page_limit_max: 9007199254740991,
 } satisfies ServiceLimits;
 
 /** Capability advertisement shape the boot document promises. */
@@ -401,7 +401,10 @@ export interface ServiceCapabilities {
 export interface ServiceLimits {
     /** Trimmed task input cap in characters. Unbounded - the published value is the largest exact integer and no route refuses a longer task. */
     input_chars: number;
-    /** Queued tasks allowed per session before a submit answers 429. */
+    /**
+     * Queued tasks accepted per session. Unbounded - the published value is the largest exact integer and no
+     * route refuses a queued submit for backlog size; queued turns keep FIFO order across every lane.
+     */
     pending_tasks: number;
     /**
      * Persistent thread records per session. The status this bound produces depends on the route: a task submit
@@ -445,6 +448,7 @@ export interface ServiceLimits {
      */
     tool_result_bytes: number;
     page_limit_default: number;
+    /** Entries per page may be any safe integer; the only bound is the collection's own length. */
     page_limit_max: number;
 }
 

@@ -357,7 +357,9 @@ describe('canonical display facade', () => {
 
     it('clamps every page request into the contract bounds', () => {
         expect(pageParams()).toBe(`?limit=${HARNESS_PAGE_LIMIT.default}`);
-        expect(pageParams({ limit: 500 })).toBe('?limit=100');
+        // The contract has no practical page ceiling now: an explicit 500 is sent as asked
+        // (it is a safe integer and below HARNESS_PAGE_LIMIT.max).
+        expect(pageParams({ limit: 500 })).toBe('?limit=500');
         expect(pageParams({ limit: 0 })).toBe('?limit=1');
         expect(pageParams({ limit: 25, order: 'desc', cursor: 'c1', thread_id: 't1' })).toBe(
             '?limit=25&cursor=c1&order=desc&thread_id=t1'

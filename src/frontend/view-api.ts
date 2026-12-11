@@ -156,7 +156,7 @@ export type {
 } from './view-model';
 
 // The page sizes this UI asks for, each inside `HARNESS_PAGE_LIMIT` (default 25,
-// max 100). They are deliberate: 25 rows is the conversation surface a reader can
+// unbounded maximum). They are deliberate: 25 rows is the conversation surface a reader can
 // scan, and the roster/queue pages are sized the same so a page is one round trip.
 export const TURNS_PAGE_LIMIT = 25;
 export const ROSTER_PAGE_LIMIT = 25;

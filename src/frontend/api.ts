@@ -18,7 +18,7 @@
 //
 // Paging: every collection read takes an explicit `cursor`/`limit` and returns
 // the generated page DTO (`PageMeta` + `items`). `pageParams` clamps `limit` into
-// `HARNESS_PAGE_LIMIT` (default 25, max 100) so a caller cannot ask for an
+// `HARNESS_PAGE_LIMIT` (default 25, unbounded maximum) so a caller cannot ask for an
 // unbounded page by accident. Nothing in this module loops pages implicitly —
 // the caller (./view-api.ts, ./main.ts) decides when the user asked for more. The ONE
 // exception is `listAllTools`, the tools-catalogue collector: the Tools view is a
@@ -762,8 +762,9 @@ export const pageParams = (query: PageQuery = {}): string => {
     const params = new URLSearchParams();
     const limit = query.limit === undefined ? HARNESS_PAGE_LIMIT.default : query.limit;
 
-    // Clamp rather than throw: a caller that asks for 500 gets the contract's
-    // largest page, and a caller that asks for 0 gets its smallest one.
+    // Clamp rather than throw: the contract has no practical page ceiling, so a caller
+    // that asks for 500 sends 500; only 0 (the minimum) and a non-finite value (the
+    // default) are adjusted.
     const bounded = Math.max(
         HARNESS_PAGE_LIMIT.min,
         Math.min(HARNESS_PAGE_LIMIT.max, Math.trunc(Number.isFinite(limit) ? limit : HARNESS_PAGE_LIMIT.default))
@@ -1008,8 +1009,9 @@ const CATALOGUE_PAGE_SIZE = HARNESS_PAGE_LIMIT.max;
 
 // Hard iteration guard. A malformed or self-referential cursor would otherwise spin
 // forever inside BOOT (the catalogue read is on the boot critical path, so an infinite loop
-// is a white screen, not a slow pane). 20 pages x 100 rows = 2 000 tools, far past any real
-// deployment, and a page whose cursor was already SEEN stops the walk immediately, below.
+// is a white screen, not a slow pane). The request now asks for the contract's unbounded
+// maximum page, so normally ONE page completes the walk; the pass guard still bounds a
+// server that keeps inventing cursors, and a page whose cursor was already SEEN stops at once.
 const CATALOGUE_PAGE_LIMIT_PASSES = 20;
 
 // Every page of one catalogue, concatenated, in the server's own order (core tools first,
@@ -1934,7 +1936,7 @@ export const agentRowOf = (agent: AgentSummary | AgentProfile): AgentRowView => 
 //   GET /                      -> ServiceInfo        (constant size: identity, capabilities, limits)
 //   GET /config                -> GlobalConfigDocument (key-free defaults + runtime facts)
 //   GET /harnesses?limit=25    -> first page of CARDS
-//   GET /tools?limit=100       -> EVERY page of rows, until the cursor runs out (R4)
+//   GET /tools?limit=<max>     -> EVERY page of rows, until the cursor runs out (R4)
 //   GET /agents?limit=25       -> first page of summaries (no instruction text)
 //   GET /sessions?limit=25     -> first page of ROWS (metadata + counters only)
 //

@@ -6,7 +6,7 @@
 //     mount is gone from the client: standalone and gateway-mounted deployments answer the
 //     SAME path, so there is no per-mount root and no root-404 fallback chain.
 //   - `getBootstrap()` (one document at the root) is gone. `loadBootstrap()` now COMPOSES
-//     six bounded reads — `GET /`, `/config`, `/harnesses?limit=25`, `/tools?limit=100`,
+//     six bounded reads — `GET /`, `/config`, `/harnesses?limit=25`, `/tools?limit=<max>`,
 //     `/agents?limit=25`, `/sessions?limit=25` — so booting against 100 sessions costs the
 //     same bytes as against one (./api.ts:1287). The TOOLS page is the one that asks for the
 //     contract's maximum and then follows `next_cursor` to the end (R4, `listAllTools`): the
@@ -107,7 +107,7 @@ const info: ServiceInfo = {
     },
     limits: {
         input_chars: 200_000,
-        pending_tasks: 100,
+        pending_tasks: 9007199254740991,
         thread_records: 256,
         attachments_per_turn: 4,
         attachment_bytes: 4_194_304,
@@ -118,7 +118,7 @@ const info: ServiceInfo = {
         created_tools: 32,
         tool_result_bytes: 262_144,
         page_limit_default: 25,
-        page_limit_max: 100
+        page_limit_max: 9007199254740991
     },
     links: { sessions: '/v1/harness/sessions', stream: '/v1/harness/stream' }
 };
@@ -939,7 +939,7 @@ describe('loadBootstrap', () => {
             // R4: the tools page is asked for at the contract's MAXIMUM size. One page is
             // still one request when the server has nothing more to hand back (the page below
             // carries `next_cursor: null`), so the boot stays six reads.
-            'GET /v1/harness/tools?limit=100': pageOf([tool]),
+            [`GET /v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}`]: pageOf([tool]),
             'GET /v1/harness/agents?limit=25': pageOf([agentRow]),
             'GET /v1/harness/sessions?limit=25': pageOf([sessionRow], 'cursor-sessions')
         });
@@ -951,7 +951,7 @@ describe('loadBootstrap', () => {
             'GET /v1/harness',
             'GET /v1/harness/config',
             'GET /v1/harness/harnesses?limit=25',
-            'GET /v1/harness/tools?limit=100',
+            `GET /v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}`,
             'GET /v1/harness/agents?limit=25',
             'GET /v1/harness/sessions?limit=25'
         ]);
@@ -1022,8 +1022,8 @@ describe('loadBootstrap', () => {
             'GET /v1/harness': info,
             'GET /v1/harness/config': config,
             'GET /v1/harness/harnesses?limit=25': pageOf([card]),
-            'GET /v1/harness/tools?limit=100': pageOf([tool], 'tools-2'),
-            'GET /v1/harness/tools?limit=100&cursor=tools-2': pageOf([secondPage]),
+            [`GET /v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}`]: pageOf([tool], 'tools-2'),
+            [`GET /v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}&cursor=tools-2`]: pageOf([secondPage]),
             'GET /v1/harness/agents?limit=25': pageOf([agentRow]),
             'GET /v1/harness/sessions?limit=25': pageOf([sessionRow], 'cursor-sessions')
         });
@@ -1035,8 +1035,8 @@ describe('loadBootstrap', () => {
         // cursor named. Nothing else is dialled twice, and the other five boot reads are
         // untouched (the full six-read shape is pinned by the test above).
         expect(calls.filter((call) => call.url.includes('/tools')).map((call) => call.url)).toEqual([
-            '/v1/harness/tools?limit=100',
-            '/v1/harness/tools?limit=100&cursor=tools-2'
+            `/v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}`,
+            `/v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}&cursor=tools-2`
         ]);
 
         // Every row of every page, through the same `toolRowOf` boot always maps with.
@@ -1071,8 +1071,8 @@ describe('loadBootstrap', () => {
     // reports the rows it did collect as a finished page (`nextCursor: null`).
     it('stops a repeating tools cursor instead of looping forever', async () => {
         serve({
-            'GET /v1/harness/tools?limit=100': pageOf([tool], 'loop'),
-            'GET /v1/harness/tools?limit=100&cursor=loop': pageOf([tool], 'loop')
+            [`GET /v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}`]: pageOf([tool], 'loop'),
+            [`GET /v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}&cursor=loop`]: pageOf([tool], 'loop')
         });
 
         const module = await import('./api');
@@ -1080,8 +1080,8 @@ describe('loadBootstrap', () => {
 
         // TWO requests, then stop: the second page named the very cursor it was dialled with.
         expect(calls.map((call) => call.url)).toEqual([
-            '/v1/harness/tools?limit=100',
-            '/v1/harness/tools?limit=100&cursor=loop'
+            `/v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}`,
+            `/v1/harness/tools?limit=${HARNESS_PAGE_LIMIT.max}&cursor=loop`
         ]);
         expect(page).toEqual({
             items: [tool, tool],

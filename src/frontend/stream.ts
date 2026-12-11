@@ -1,8 +1,9 @@
 // The realtime plane: ONE centralized `harness.v1` WebSocket (T14).
 //
-// Why one socket: the contract prices a connection, not a subscription
-// (`subscriptions_per_connection: 64`, `client_messages_per_second: 32`,
-// `heartbeat_interval_ms: 15000`). One shared connection per page therefore costs
+// Why one socket: the contract prices a connection, not a subscription, and its
+// default admission budgets are unbounded (`subscriptions_per_connection` and
+// `client_messages_per_second` are the largest exact integer; a deployment may
+// retune lower). One shared connection per page therefore costs
 // a single handshake, a single heartbeat pair and a single resume, and every pane
 // (session rail, focused conversation, a focused turn, the global catalogues) is a
 // SCOPED SUBSCRIPTION on it. The SSE observer it replaces opened one long-lived
@@ -143,7 +144,8 @@ export type HarnessStreamClient = {
     // added while the plane is down (R2: expanding must promptly re-establish), and that
     // sync runs on every roster frame — an unthrottled force would cancel the pending
     // backoff and dial again per frame, which is the reconnect storm this client exists to
-    // avoid (`client_messages_per_second: 32`, close 4429). One forced dial per down
+    // avoid (and would spend a deployment-retuned `client_messages_per_second` budget,
+    // close 4429). One forced dial per down
     // period; the allowance returns when the plane reports `open` again.
     forceReconnectOnce(): void;
     // The last epoch and cursor this client APPLIED, for diagnostics and for a host
