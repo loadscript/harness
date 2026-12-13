@@ -4824,7 +4824,25 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // attachment whose marker is absent is appended at the end of the prompt.
         // There is deliberately NO second `.turn-attachments` row: one file must
         // never appear twice in the transcript.
+        //
+        // The block lives in a positioned SHELL so its copy control can sit at the
+        // prompt's top-right as a SIBLING of the Markdown. The surface is re-parsed
+        // with `replaceChildren` whenever attachments are applied, so a control
+        // inside it would be discarded with the old prose. The provider returns the
+        // ORIGINAL `prompt`, never the rendered DOM: the compact header already
+        // displays only `plainPreview(prompt, 220)`, and a long prompt is also
+        // bounded by its panel, while a press must always copy everything the user
+        // submitted.
+        const promptShell = el('div', 'prompt-shell');
         const promptBlock = el('div', 'turn-prompt markdown');
+        promptShell.append(
+            promptBlock,
+            createTextCopyButton({
+                label: 'Copy prompt',
+                text: () => prompt,
+                className: 'prompt-copy'
+            })
+        );
 
         // Attachments recorded for this tile (optimistic draft first, then the
         // server record). Kept as the source of truth for re-rendering, because
@@ -4912,7 +4930,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         const contextBarHost = el('div', 'context-bar-host');
         contextBarHost.hidden = true;
 
-        body.append(promptBlock, contextBarHost, flow);
+        body.append(promptShell, contextBarHost, flow);
 
         // R7/R8/T26: the thread's toolbar. Delete leads (left), Transcript closes
         // it (right), and those are its ONLY children: the confirmation step that used to

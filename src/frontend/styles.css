@@ -4116,6 +4116,64 @@ body.is-resizing-rail {
     font-size: 13px;
 }
 
+/* The user prompt's copy control (ui/turns.ts). The shell is the positioning
+   context; the block and its button are siblings, so re-parsing the Markdown
+   (`replaceChildren` on every attachment change) never removes the control. The
+   block reserves a right band for the icon, so no prose is ever painted underneath
+   it. The button reuses the shared text-copy control (and therefore the
+   LAN-safe clipboard fallback), but is icon-only at the prompt's own scale. */
+.prompt-shell {
+    position: relative;
+    min-width: 0;
+}
+
+.prompt-shell > .turn-prompt {
+    padding-right: 40px;
+}
+
+.prompt-copy {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+}
+
+.prompt-copy .dialog-copy-icon {
+    display: block;
+    width: 13px;
+    height: 13px;
+}
+
+.prompt-copy:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text);
+}
+
+.prompt-copy:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.prompt-copy[data-state='success'] {
+    color: var(--ok);
+}
+
+.prompt-copy[data-state='error'] {
+    color: var(--danger);
+}
+
 /* R9: a steered user message lives INSIDE the same conversation tile. It is the
    user's own prompt surface (same accent bar/scale as `.turn-prompt`) with an
    explicit role line, because it was injected mid-run rather than submitted as a
