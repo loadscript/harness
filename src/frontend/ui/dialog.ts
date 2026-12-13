@@ -142,8 +142,9 @@ export type DialogOptions = {
 
 // The text a Copy button writes. A string is a snapshot; a function is evaluated on
 // every activation so an async/live dialog copies its CURRENT contents without a
-// second mutation API.
-export type DialogCopySource = string | (() => string);
+// second mutation API. A provider may resolve asynchronously when the payload needs an
+// identified read (the user-prompt copy on a row that carries only `promptPreview`).
+export type DialogCopySource = string | (() => string | Promise<string>);
 
 // Update input for `handle.update`. Fields are optional; omitted fields keep their
 // current value. `copy: null` removes a previously installed Copy button (used when
@@ -406,12 +407,18 @@ const writeClipboardText = async (text: string): Promise<boolean> => {
     return clipboardFallback(text);
 };
 
-// The plain text for one activation. A source that throws or returns a non-string
-// is a failure, never an empty successful copy.
-const copyTextOf = (source: DialogCopySource): string => {
-    const text = typeof source === 'function' ? source() : source;
-    if (typeof text !== 'string') throw new TypeError('dialog copy source must produce a string');
-    return text;
+// The plain text for one activation. A source that throws/rejects or returns a
+// non-string is a failure, never an empty successful copy. A synchronous source stays
+// synchronous (its provider and the clipboard call run inside the click), while a
+// promise is awaited by `runTextCopy`.
+const copyTextOf = (source: DialogCopySource): string | Promise<string> => {
+    const value = typeof source === 'function' ? source() : source;
+    if (typeof value === 'string') return value;
+
+    return Promise.resolve(value).then((text) => {
+        if (typeof text !== 'string') throw new TypeError('dialog copy source must produce a string');
+        return text;
+    });
 };
 
 // T1/R3: the Copy control is an ICON button. Two nodes are built once and repainted
@@ -679,7 +686,8 @@ const runTextCopy = async (
     let text: string;
 
     try {
-        text = copyTextOf(source);
+        const value = copyTextOf(source);
+        text = typeof value === 'string' ? value : await value;
     } catch {
         paint('error');
         return;
@@ -751,8 +759,10 @@ export type TextCopyButtonOptions = {
     // ("Copy dialog contents") would be a lie inside a section heading.
     label: string;
     // Click-time text provider. Resolved on every activation, so a surface that is
-    // still streaming copies what is on screen at that moment, never a snapshot.
-    text: () => string;
+    // still streaming copies what is on screen at that moment, never a snapshot. An
+    // asynchronous provider may perform the ONE identified read a preview-only row
+    // needs before the full payload exists.
+    text: () => string | Promise<string>;
     // Optional style hook. The control always carries the shared `text-copy` class
     // plus the shared icon/feedback classes, so a caller only adds layout.
     className?: string;

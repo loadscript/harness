@@ -368,6 +368,13 @@ export const turnAttachmentsOf = (source: SessionTurn): HarnessAttachment[] => {
     );
 };
 
+// True when a compiled row's `prompt` is the bounded wire preview, not the verbatim
+// recorded text. `display-project.ts` copies `promptPreview` into `prompt` and marks
+// it, because a row page never carries the full task text; the tile then needs one
+// identified turn read before it can copy what the user actually submitted.
+const promptIsPreviewOf = (summary: TurnSummary): boolean =>
+    (summary as TurnSummary & { promptIsPreview?: boolean }).promptIsPreview === true;
+
 export type TurnHandle = {
     element: HTMLElement;
     prompt: string;
@@ -733,6 +740,13 @@ export type TurnBoardOptions = {
         blockId: string;
         sessionId?: string;
     }) => Promise<TurnBlockDetail>;
+    // The verbatim prompt of ONE turn, asked for only when the user presses that
+    // prompt's copy control and the row holds a bounded preview instead of the full
+    // text (`promptIsPreviewOf`). The shell owns the identified turn read (./view-api.ts
+    // `readTurnPrompt`); the renderer owns no network code, exactly like the two
+    // loaders above. Omitted in a standalone embedding: the copy reports failure rather
+    // than silently copying the preview.
+    loadTurnPrompt?: (input: { turnId: string; sessionId?: string }) => Promise<string | undefined>;
 };
 
 export type TurnBoard = {
@@ -4710,11 +4724,60 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         prompt: string,
         initialAttachments: readonly HarnessAttachment[] = [],
         initialThreadId?: string,
-        initialLabelSeed?: Record<string, number>
+        initialLabelSeed?: Record<string, number>,
+        initialPromptIsPreview = false
     ): TurnHandle => {
         empty?.remove();
 
         const id = `turn-${++nextId}`;
+
+        // The copy control's source. `prompt` is verbatim for an optimistic submit or
+        // a raw record, but a compiled row adopted from the wire carries only the
+        // bounded `promptPreview` (`promptIsPreview`). The first press on such a tile
+        // resolves the recorded text through `loadTurnPrompt`; nothing on the render
+        // path issues that read.
+        let promptSource = prompt;
+        let promptSourceIsPreview = initialPromptIsPreview;
+        let promptRequest: Promise<string> | undefined;
+        // Server identity for this tile. Absent until `bind()` or a snapshot. Declared
+        // here because the prompt copy provider needs the id the identified read names.
+        let serverId: string | undefined;
+
+        const fullPrompt = async (): Promise<string> => {
+            if (!promptSourceIsPreview) return promptSource;
+            if (promptRequest !== undefined) return promptRequest;
+
+            const turnId = serverId;
+            const loader = options.loadTurnPrompt;
+
+            // A preview with no identified read is NOT a copyable full prompt. Throwing
+            // makes the shared control paint its failure state instead of quietly
+            // handing the clipboard the truncated preview.
+            if (turnId === undefined || loader === undefined) {
+                throw new Error('the verbatim prompt is not available');
+            }
+
+            promptRequest = loader({
+                turnId,
+                ...(boundSession === undefined ? {} : { sessionId: boundSession })
+            }).then((text) => {
+                if (typeof text !== 'string') throw new Error('the verbatim prompt is not available');
+
+                promptSource = text;
+                promptSourceIsPreview = false;
+                return text;
+            });
+
+            try {
+                return await promptRequest;
+            } catch (error) {
+                // A failed read is retryable: the next press asks again rather than
+                // pinning the control to one transient answer.
+                promptRequest = undefined;
+                throw error;
+            }
+        };
+
         const card = el('article', 'tile');
         card.dataset.state = 'queued';
 
@@ -4839,7 +4902,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             promptBlock,
             createTextCopyButton({
                 label: 'Copy prompt',
-                text: () => prompt,
+                // The clipboard always receives the verbatim source: `fullPrompt`
+                // resolves the identified read the first time a preview-only row is
+                // copied, and every later press reuses that answer.
+                text: () => fullPrompt(),
                 className: 'prompt-copy'
             })
         );
@@ -4982,8 +5048,6 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // tile's root. Structural, not an authority claim (R20).
         let firstAgentOfTurn: string | undefined;
         let toolCount = 0;
-        // Server identity for this tile. Absent until `bind()` or a snapshot.
-        let serverId: string | undefined;
         // Persistent runtime thread this tile belongs to. An optimistic tile gets it
         // from the submit target (continue/steer); a new thread gets it from the
         // first record that carries `threadId`. A record WITHOUT the field never
@@ -12305,6 +12369,16 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
             compiledSummary = summary;
 
+            // A summary from the internal projector can carry the verbatim prompt; a
+            // row projected from the WIRE carries `promptPreview` and is marked. Take
+            // the full text when it is offered, but never downgrade a known full
+            // source back to a preview.
+            if (!promptIsPreviewOf(summary)) {
+                promptSource = summary.prompt;
+                promptSourceIsPreview = false;
+                promptRequest = undefined;
+            }
+
             if (serverId === undefined || serverId !== summary.id) {
                 serverId = summary.id;
                 card.dataset.turnId = summary.id;
@@ -13038,6 +13112,14 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // frames are not written back here on purpose (the shell snapshot is
             // the richer source while it exists).
             sourceTurn = source;
+            // The raw record is the verbatim recorded turn, so its prompt replaces a
+            // compiled row's bounded preview on the copy provider. This is a local
+            // upgrade only: no read and no repaint.
+            if (typeof source.prompt === 'string') {
+                promptSource = source.prompt;
+                promptSourceIsPreview = false;
+                promptRequest = undefined;
+            }
 
             bind(source);
             // Adopt the record's persistent thread identity AND its conversation
@@ -13681,7 +13763,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         summary: TurnSummary,
         display: TurnDisplay | undefined
     ): TurnHandle => {
-        const handle = create(summary.prompt, [], summary.threadId);
+        const handle = create(summary.prompt, [], summary.threadId, undefined, promptIsPreviewOf(summary));
         handle.setSummary(summary);
         handle.renderDisplay(display ?? emptyDisplay(summary.id));
 

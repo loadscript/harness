@@ -13,6 +13,8 @@
 //
 // Run: yarn vitest run --config src/frontend/vitest.config.ts ui/turns-prompt-copy.test.ts
 
+import type { SessionView } from '../../server/protocol';
+import type { TurnSummary } from '../../shared/turn-display';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTurnBoard } from './turns';
 
@@ -25,11 +27,46 @@ const setClipboard = (writeText: ((text: string) => Promise<void>) | undefined):
     });
 };
 
-const mount = (): ReturnType<typeof createTurnBoard> => {
-    const board = createTurnBoard({});
+const mount = (
+    options: Parameters<typeof createTurnBoard>[0] = {},
+    sessionId?: string
+): ReturnType<typeof createTurnBoard> => {
+    const board = createTurnBoard(options);
+    if (sessionId !== undefined) board.bindSession(sessionId);
     document.body.replaceChildren(board.element);
     return board;
 };
+
+const viewOfRow = (row: TurnSummary): SessionView =>
+    ({
+        id: 's1',
+        harness: 'instruct',
+        status: 'running',
+        model: 'm1',
+        createdAt: 1,
+        updatedAt: 2,
+        turns: [row],
+        displays: {}
+    }) as unknown as SessionView;
+
+const previewRow = (preview: string, fullLength: number): TurnSummary =>
+    ({
+        id: 't1',
+        index: 0,
+        // The canonical wire row: `prompt` holds the bounded preview and the marker
+        // says so. The verbatim text is NOT on this object.
+        prompt: preview,
+        promptPreview: preview,
+        promptChars: fullLength,
+        promptIsPreview: true,
+        status: 'done',
+        state: 'done',
+        updatedAt: 2,
+        sectionCount: 0,
+        stepCount: 0,
+        activeAgents: [],
+        blocks: []
+    }) as unknown as TurnSummary;
 
 const copyButton = (): HTMLButtonElement => {
     const button = document.querySelector<HTMLButtonElement>('.prompt-copy');
@@ -92,4 +129,56 @@ it('copies the entire prompt even when the header preview truncates it', async (
     expect(writeText).toHaveBeenCalledWith(prompt);
     expect(button.dataset.state).toBe('success');
     expect(button.querySelector('.dialog-copy-feedback')?.textContent).toBe('Copied');
+});
+
+it('reads the verbatim prompt for a loaded, preview-only row before copying it', async () => {
+    const writeText = vi.fn(async () => undefined);
+    setClipboard(writeText);
+
+    const full = `# Recorded task\n\n${Array.from({ length: 80 }, (_, index) => `recorded step ${index}`).join('\n')}`;
+    const preview = `${full.slice(0, 280).trimEnd()}\u2026`;
+    const loadTurnPrompt = vi.fn(async () => full);
+
+    const board = mount({ loadTurnPrompt }, 's1');
+    const row = previewRow(preview, full.length);
+    const turn = board.upsertView(row, viewOfRow(row));
+    board.expand(turn);
+
+    expect(document.querySelector<HTMLElement>('.turn-prompt')?.textContent).toContain('Recorded task');
+
+    const button = copyButton();
+    button.click();
+    await flush();
+
+    // The row never carried the full text, so the copy paid exactly ONE identified read
+    // for that turn — and the clipboard received its answer, not the preview.
+    expect(loadTurnPrompt).toHaveBeenCalledTimes(1);
+    expect(loadTurnPrompt).toHaveBeenCalledWith({ turnId: 't1', sessionId: 's1' });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith(full);
+
+    // The resolved text is retained by the tile: a second press costs no second read.
+    button.click();
+    await flush();
+    expect(loadTurnPrompt).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(writeText).toHaveBeenLastCalledWith(full);
+});
+
+it('reports failure instead of copying the preview when the verbatim read is unwired', async () => {
+    const writeText = vi.fn(async () => undefined);
+    setClipboard(writeText);
+
+    const board = mount({}, 's1');
+    const row = previewRow('truncated preview\u2026', 4_000);
+    const turn = board.upsertView(row, viewOfRow(row));
+    board.expand(turn);
+
+    const button = copyButton();
+    button.click();
+    await flush();
+
+    expect(writeText).not.toHaveBeenCalled();
+    expect(button.dataset.state).toBe('error');
+    expect(button.querySelector('.dialog-copy-feedback')?.textContent).toBe('Copy failed');
 });

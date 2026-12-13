@@ -188,6 +188,9 @@ import {
     listAllSessions,
     readTurnDisplay,
     readTurnDisplayWithPending,
+    // The verbatim prompt a preview-only row must copy: one identified turn read,
+    // paid only when the reader presses that prompt's copy control.
+    readTurnPrompt,
     // T52: the bounded ROW re-read a submit receipt cannot replace (./view-api.ts
     // `readTurnRow`): a steer's text and a brand-new thread's label live only on the row.
     readTurnRow,
@@ -1124,6 +1127,12 @@ const createView = (
         ...(saveTranscript === undefined ? {} : { saveThreadTranscript: saveTranscript }),
         ...(loadDetail === undefined ? {} : { loadStepDetail: loadDetail }),
         ...(loadBlock === undefined ? {} : { loadBlockDetail: loadBlock }),
+        // The prompt copy's ONE lazy read: a compiled row carries only
+        // `promptPreview`, so the verbatim task text of a loaded turn is the
+        // identified turn route, paid only when the reader presses that prompt's
+        // copy control.
+        loadTurnPrompt: async ({ turnId, sessionId }) =>
+            sessionId === undefined ? undefined : readTurnPrompt(sessionId, turnId),
         // Focus follows the single expanded tile. Only the composer's routing line
         // has to repaint from here now that the thread strip is gone, so the
         // steering target stays visible in the same tick the reader
