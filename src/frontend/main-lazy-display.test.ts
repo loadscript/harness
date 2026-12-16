@@ -377,6 +377,9 @@ describe('the shell opens a conversation without downloading it', () => {
         expect(displayRequests.every((route) => route.startsWith('/v1/harness/sessions/s1/turns/'))).toBe(true);
     }, 20_000);
 
+    // Budgeted like the sibling 26-turn cursor test below (:436): the concurrency
+    // assertions stay exact; this wall-clock budget only absorbs scheduling starvation
+    // under a root workspace run (the test itself runs in ~1s isolated).
     it('never runs more than four identified tree reads at once', async () => {
         // The first 10 answers resolve on their own — that half is the open policy's
         // tail — and every later read is parked until the test lets it go.
@@ -396,7 +399,7 @@ describe('the shell opens a conversation without downloading it', () => {
         await flush();
 
         expect(gate?.inflight()).toBe(4);
-    });
+    }, 60_000);
 
     it('asks for nothing older than the window until the reader presses the control', async () => {
         // 26 turns: one full row page (25) plus exactly one row that only a cursor walk
