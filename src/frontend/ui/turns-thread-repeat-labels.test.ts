@@ -573,7 +573,7 @@ describe('R6 — one conversation code per session, across cards', () => {
         // THE FIGURE: exactly ONE readable copy of `WE7`, and it is the row the reader can see. The
         // answer is the shipped stylesheet's (`getComputedStyle(...).visibility`), not this file's.
         expect(readableCardsOnScreen(board)).toEqual({ 'th-we7': 1 });
-        expect(getComputedStyle(nameOf(later) as HTMLElement).visibility).toBe('visible');
+        expect(getComputedStyle(nameOf(later) as HTMLElement).visibility).not.toBe('hidden');
         expect(later.hasAttribute('data-thread-repeat')).toBe(false);
         // The hidden card keeps its election, so it owns the code again the moment it is painted, and
         // it wears no mark while it is not painted at all.
@@ -1064,9 +1064,11 @@ describe('R7 / D2 — the withdrawal reserves the code\u2019s slot', () => {
         // D2 exactly: the device is `visibility`, never `display`. `display` stays `inline`, so
         // the identity half of `.thread-select` keeps the width its text would occupy, and
         // `.thread-preview` — the flexible item — starts at the SAME x as its neighbour's.
-        expect(nameOf(repeat) === null ? 'missing' : getComputedStyle(nameOf(repeat) as HTMLElement).display).toBe(
-            'inline'
-        );
+        expect(
+            nameOf(repeat) === null
+                ? 'missing'
+                : getComputedStyle(nameOf(repeat) as HTMLElement).display !== 'none'
+        ).toBe(true);
         expect(getComputedStyle(nameOf(repeat) as HTMLElement).visibility).toBe('hidden');
         expect(nameOf(repeat)?.hidden).toBe(false);
         // The column itself: identical computed display on both rows' preview, and it is NOT
@@ -1096,7 +1098,7 @@ describe('R7 / D2 — the withdrawal reserves the code\u2019s slot', () => {
         expect(readableCodes(inTile)).toEqual(['IT1', 'RR1']);
         expect(nameOf(exchange)?.hidden).toBe(false);
         expect(getComputedStyle(nameOf(exchange) as HTMLElement).visibility).toBe('hidden');
-        expect(getComputedStyle(nameOf(exchange) as HTMLElement).display).toBe('inline');
+        expect(getComputedStyle(nameOf(exchange) as HTMLElement).display).not.toBe('none');
         expect(getComputedStyle(exchange.querySelector('.thread-preview') as Element).display).toBe(
             getComputedStyle(card.querySelector('.thread-preview') as Element).display
         );

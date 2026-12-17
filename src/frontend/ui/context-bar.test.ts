@@ -219,6 +219,7 @@ const stubCanvas = (): ReturnType<typeof fakeContext> => {
 
 afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     document.body.innerHTML = '';
     delete (window as { devicePixelRatio?: number }).devicePixelRatio;
 });
@@ -668,7 +669,8 @@ describe('context bar, DOM mode', () => {
     });
 
     it('re-aims its geometry on a real width change', () => {
-        // jsdom has no ResizeObserver, which is what the window-resize fallback is for.
+        // No ResizeObserver, which is what the window-resize fallback is for.
+        vi.stubGlobal('ResizeObserver', undefined);
         const bar = mount(THREE);
         expect(bar.layout().width).toBe(600);
 
@@ -1120,6 +1122,7 @@ describe('context bar, canvas mode', () => {
         // Sizing from the wrapper squeezed every bar by that ratio and drifted the pointer
         // mapping, which measures the canvas' own rect — and it stays drifted in a host with no
         // `ResizeObserver` to correct it. The painted surface is the track; the wrapper is not.
+        vi.stubGlobal('ResizeObserver', undefined);
         stubCanvas();
         const bar = mount(THREE);
         const canvas = bar.element.querySelector('canvas') as HTMLCanvasElement;

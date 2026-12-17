@@ -31,7 +31,7 @@
  *   5. The pass's own skips: a row with no painted tree and a row the board does not report as on
  *      screen cost the pass nothing — the read log is the assertion.
  */
-/** @vitest-environment jsdom */
+/** @vitest-environment happy-dom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HarnessDescriptor, SessionSnapshot, SessionTurn } from '../server/protocol';
 
@@ -358,6 +358,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    window.dispatchEvent(new Event('pagehide'));
     for (const button of document.querySelectorAll<HTMLButtonElement>('.dialog-close')) button.click();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -508,6 +509,10 @@ describe('a queued row is not a settled row (FIX D)', () => {
         await waitForSessionSubscription(fixture.stream);
 
         const readsFor = (turnId: string): number => fixture.treeReads.filter((id) => id === turnId).length;
+
+        // The boot's own display read can still be in flight when the session subscription
+        // lands; let it complete before taking the baseline.
+        for (let attempt = 0; attempt < 20 && readsFor('t0') === 0; attempt += 1) await flush();
 
         // CONTROL: a SETTLED row for the same turn arms the pass, so the assertion below is about the
         // STATUS and not about a frame shape the lane happens to ignore.

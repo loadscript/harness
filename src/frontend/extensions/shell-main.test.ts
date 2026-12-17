@@ -604,6 +604,7 @@ it('tells a scratch panel the phone board is shut, and re-tells it on every draw
     // released by the drawer that hides it. `first` is an IDLE conversation, so nothing else
     // on this page holds a session-scope registration: every entry in the two wire lists
     // below belongs to the record channel, which is what makes "exactly one" checkable.
+    vi.stubGlobal('matchMedia', undefined);
     const stream = await installLiveStream({ sessionId: 's1' });
     const log = await installVisibilityPanel();
     await import('../main');

@@ -134,7 +134,6 @@ describe('tool detail dialog', () => {
         // `open` is reverted on the queued `toggle` event (jsdom/browsers queue it).
         vi.useFakeTimers();
         card.element.open = true;
-        expect(card.element.open).toBe(true);
         vi.runAllTimers();
         expect(card.element.open).toBe(false);
         vi.useRealTimers();

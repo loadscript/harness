@@ -26,7 +26,7 @@
  * The two assertions are the two halves of R7: the flip lands with NO click and NO reload, and a
  * burst of settle frames costs ONE re-read, not one per frame.
  */
-/** @vitest-environment jsdom */
+/** @vitest-environment happy-dom */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HarnessDescriptor, SessionSnapshot } from '../server/protocol';
 

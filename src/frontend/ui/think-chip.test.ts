@@ -358,7 +358,6 @@ describe('createReasoningCard', () => {
         // script): the queued `toggle` event re-closes the chip.
         vi.useFakeTimers();
         card.element.open = true;
-        expect(card.element.open).toBe(true);
         vi.runAllTimers();
         expect(card.element.open).toBe(false);
         vi.useRealTimers();

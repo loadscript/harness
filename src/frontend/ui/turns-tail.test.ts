@@ -1627,26 +1627,29 @@ describe('the streaming preview box follows only at the live edge (R5)', () => {
      * prototype patch outlives an assertion.
      */
     const fakeDocumentLayout = (metrics: { height: number; view: number }): (() => void) => {
+        // happy-dom keeps `clientHeight` as an own getter on HTMLElement.prototype, so
+        // patching only Element.prototype would be shadowed for HTML elements.
+        const proto = HTMLElement.prototype;
         const held = {
-            scrollTop: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop'),
-            scrollHeight: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight'),
-            clientHeight: Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')
+            scrollTop: Object.getOwnPropertyDescriptor(proto, 'scrollTop'),
+            scrollHeight: Object.getOwnPropertyDescriptor(proto, 'scrollHeight'),
+            clientHeight: Object.getOwnPropertyDescriptor(proto, 'clientHeight')
         };
         const tops = new WeakMap<Element, number>();
 
-        Object.defineProperty(Element.prototype, 'scrollHeight', {
+        Object.defineProperty(proto, 'scrollHeight', {
             configurable: true,
             get(this: Element) {
                 return this.isConnected ? metrics.height : 0;
             }
         });
-        Object.defineProperty(Element.prototype, 'clientHeight', {
+        Object.defineProperty(proto, 'clientHeight', {
             configurable: true,
             get(this: Element) {
                 return this.isConnected ? metrics.view : 0;
             }
         });
-        Object.defineProperty(Element.prototype, 'scrollTop', {
+        Object.defineProperty(proto, 'scrollTop', {
             configurable: true,
             get(this: Element) {
                 return this.isConnected ? tops.get(this) ?? 0 : 0;
@@ -1659,11 +1662,11 @@ describe('the streaming preview box follows only at the live edge (R5)', () => {
         });
 
         return () => {
-            const proto = Element.prototype as unknown as Record<string, PropertyDescriptor | undefined>;
+            const protoRecord = proto as unknown as Record<string, PropertyDescriptor | undefined>;
 
             for (const [name, descriptor] of Object.entries(held)) {
-                if (descriptor === undefined) delete proto[name];
-                else Object.defineProperty(Element.prototype, name, descriptor);
+                if (descriptor === undefined) delete protoRecord[name];
+                else Object.defineProperty(proto, name, descriptor);
             }
         };
     };

@@ -11,14 +11,15 @@ import { fileURLToPath } from 'node:url';
 //
 //     npx vitest run --config src/frontend/vitest.config.ts
 //
-// jsdom is a workspace devDependency; the UI is DOM code, so it needs a DOM.
+// happy-dom is a workspace devDependency; the UI is DOM code, so it needs a DOM.
 export default defineConfig({
     // Root is this folder, so `include` is relative to src/frontend and the
     // CSS-contract tests resolve styles.css from here.
     root: fileURLToPath(new URL('.', import.meta.url)),
     test: {
-        environment: 'jsdom',
+        environment: 'happy-dom',
         globals: true,
+        setupFiles: [fileURLToPath(new URL('../../../../../vitest.setup.ts', import.meta.url))],
         include: ['**/*.test.ts'],
         exclude: ['**/node_modules/**', '**/dist/**']
     }

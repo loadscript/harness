@@ -1009,10 +1009,11 @@ it('keeps Enter a newline on a wide touch device, because width is not the input
 
 it('falls back to the newline policy when the environment cannot report a pointer type', async () => {
     const server = stubServer();
-    // No `stubMedia` call: jsdom has no `matchMedia`, so the pointer type is UNKNOWN
+    // No `stubMedia` call: hide `matchMedia` so the pointer type is UNKNOWN
     // (same for engines old enough to lack it). Sending is the irreversible half of the
     // matrix, so an unknown device keeps the pre-T1 newline contract and advertises no
     // Enter shortcut.
+    vi.stubGlobal('matchMedia', undefined);
     await mount();
 
     const input = byClass('.composer-input', 'textarea');

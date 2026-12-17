@@ -88,6 +88,9 @@ const bootstrap = {
 
 beforeEach(() => {
     vi.resetModules();
+    // The default fixture is the phone layout: without `matchMedia`, main.ts falls back
+    // to the phone-sized shell (the same baseline the old jsdom environment provided).
+    vi.stubGlobal('matchMedia', undefined);
     localStorage.clear();
     document.body.innerHTML = '<div id="app"></div>';
 });

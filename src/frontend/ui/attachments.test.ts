@@ -316,6 +316,9 @@ it('collapses one clipboard entry whose representations disagree on lastModified
         type: 'image/png',
         lastModified: 0
     });
+    // happy-dom's File constructor substitutes Date.now() for a falsy lastModified,
+    // so stamp the literal 0 the browser fixture means to represent.
+    Object.defineProperty(synthesized, 'lastModified', { configurable: true, value: 0 });
     const stamped = new File([new Uint8Array([1, 2, 3])], 'image.png', {
         type: 'image/png',
         lastModified: 1_700_000_000_000
