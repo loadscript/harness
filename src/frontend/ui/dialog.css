@@ -120,6 +120,16 @@
     color: var(--text);
 }
 
+/* The close mark is the @rightless/icons `close` glyph (stroke family, painted with its own
+   per-element attributes), so it is sized FROM THE BUTTON like `.dialog-copy-icon` below —
+   the text `×` it replaced took its size from the button's font-size instead. Same optical
+   footprint the glyph had as a character, centred by the button's flex rules. */
+.dialog-close svg {
+    display: block;
+    width: 18px;
+    height: 18px;
+}
+
 /* Opt-in Copy action for data-inspection dialogs (tool details, transcripts,
  * file previews). T1/R3: it is an ICON button (the copy sheets, then a tick or an
  * exclamation once the write is answered), the same 28px footprint as the close

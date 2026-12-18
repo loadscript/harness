@@ -260,8 +260,10 @@ describe('shared text copy button', () => {
         expect(button.className).toBe('text-copy tool-copy');
         expect(button.getAttribute('aria-label')).toBe('Copy arguments');
         expect(button.title).toBe('Copy arguments');
+        // The @rightless/icons `copy` glyph: front sheet first in the markup order is the
+        // <rect>, so `> path` lands on the back sheet — its exact `d`, hardcoded.
         expect(button.querySelector('svg.dialog-copy-icon > path')?.getAttribute('d')).toBe(
-            'M9 9.5h9.5v9.5H9z M15 5H5.5v9.5'
+            'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'
         );
         expect(button.querySelector('.dialog-copy-feedback')?.getAttribute('role')).toBe('status');
         expect(button.querySelector('.dialog-copy-feedback')?.textContent).toBe('');

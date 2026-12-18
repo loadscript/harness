@@ -301,7 +301,10 @@ it('opens the JSON transcript and deletes a thread through the existing endpoint
     expect(shellResume.getAttribute('aria-label')).toBe('Resume thread IN1');
     expect(shellResume.title).toBe('Resume this stopped thread');
     expect(shellResume.querySelector('.action-label')?.textContent).toBe('Resume');
-    expect(shellResume.querySelector('.action-glyph')?.textContent).toBe('▶');
+    // T5d: the glyph is the drawn @rightless/icons `play` svg carrying `.action-glyph`
+    // (exact `d` hardcoded; the `▶` character it replaced was text).
+    expect(shellResume.querySelector('.action-glyph')?.textContent).toBe('');
+    expect(shellResume.querySelector('svg.action-glyph path')?.getAttribute('d')).toBe('M5 3l14 9-14 9z');
     expect(
         [...(tile.querySelectorAll<HTMLElement>('.tile-identity > *') ?? [])].map((node) => node.className)
     ).toEqual(['tile-thread']);

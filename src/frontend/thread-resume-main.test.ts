@@ -314,7 +314,10 @@ it('resumes a stopped thread with one press, an empty body and no dialog, then r
     expect(button.hidden).toBe(false);
     expect(button.disabled).toBe(false);
     expect(button.querySelector('.action-label')?.textContent).toBe('Resume');
-    expect(button.querySelector('.action-glyph')?.textContent).toBe('▶');
+    // T5d: the glyph is the drawn @rightless/icons `play` svg carrying `.action-glyph`
+    // (exact `d` hardcoded; the `▶` character it replaced was text).
+    expect(button.querySelector('.action-glyph')?.textContent).toBe('');
+    expect(button.querySelector('svg.action-glyph path')?.getAttribute('d')).toBe('M5 3l14 9-14 9z');
     expect(button.getAttribute('aria-label')).toBe('Resume thread IN1');
     expect(button.title).toBe('Resume this stopped thread');
 

@@ -14,8 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDialogHost, DIALOG_BODY_FILL_CLASS, openDialog } from './dialog';
 import type { DialogHost } from './dialog';
 
-// Exact glyph rendered by the close button (see CLOSE_GLYPH in dialog.ts).
-const CLOSE_GLYPH = '\u00d7';
+// The close button's mark is the @rightless/icons `close` glyph (two diagonal strokes, see
+// `createCloseGlyph` in dialog.ts), mounted as a decorative SVG — the button's `aria-label`
+// is its accessible name. Pinned as the mounted path's exact `d`.
+const CLOSE_GLYPH_D = 'M6 6l12 12M18 6L6 18';
 
 let host: DialogHost;
 
@@ -99,7 +101,13 @@ describe('open: structure and accessible wiring', () => {
 
         expect(closeButton.type).toBe('button');
         expect(closeButton.getAttribute('aria-label')).toBe('Close');
-        expect(closeButton.textContent).toBe(CLOSE_GLYPH);
+        // A drawn mark, not a text character: no text child, and the decorative glyph carries
+        // the shared shell contract (viewBox + out of the accessible name and tab order).
+        expect(closeButton.textContent).toBe('');
+        expect(closeButton.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 24 24');
+        expect(closeButton.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+        expect(closeButton.querySelector('svg')?.getAttribute('focusable')).toBe('false');
+        expect(closeButton.querySelector('svg path')?.getAttribute('d')).toBe(CLOSE_GLYPH_D);
 
         expect(panel.children).toHaveLength(2);
         expect(panel.children[0]).toBe(head);

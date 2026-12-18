@@ -219,6 +219,17 @@
     opacity: 0.55;
 }
 
+/* T5d: the `+` figure ./agent-dialog.ts draws (`createGlyphMark(ICON_PLUS, …)`), which
+   replaces the character the button used to type — the character took its size from the
+   14px mono font, the drawn plus from THIS rule (font-matched; the dialog-close precedent).
+   The button's own flex rules centre it. Stroke-only: per-element presentation attributes
+   paint it. */
+.agent-dialog-add-glyph {
+    display: block;
+    width: 14px;
+    height: 14px;
+}
+
 /* The add picker: nonmembers only, one button each. It is a plain group (no combobox
    geometry), so jsdom/keyboard behaviour is just buttons and the layout is the
    strip's own wrap. */
@@ -418,9 +429,25 @@
     opacity: 0.55;
 }
 
+/* The three row figures ./agent-dialog.ts draws (`createPrefixGlyph`: the @rightless/icons
+   chevron-up / chevron-down / close-cross markup), which replace the `↑`/`↓`/`×`
+   characters the button used to type — those took their size from the button's 11px font,
+   the drawn figures from THIS rule (the dialog-close precedent). One box sizes all three;
+   the button's own flex rules centre them. Stroke-only: the glyph's per-element
+   presentation attributes paint it, nothing is restated here. */
+.agent-dialog-prefix-glyph {
+    display: block;
+    width: 14px;
+    height: 14px;
+}
+
 /* The append press: a secondary affordance like the membership pair, never a competitor
    for the footer's single writer. */
 .agent-dialog-prefix-add {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
     align-self: flex-start;
     padding: 4px 9px;
     border: 1px solid var(--border-strong);
@@ -430,6 +457,16 @@
     font-family: var(--mono);
     font-size: 10.5px;
     cursor: pointer;
+}
+
+/* T5d: the `+` prefix of the old '+ Add turn' label is now the drawn @rightless/icons
+   `plus` figure (./agent-dialog.ts); the WORD stays text beside it (the flex+gap above
+   separates them). Sized font-matched to the 10.5px label (the dialog-close precedent).
+   Stroke-only: per-element presentation attributes paint it. */
+.agent-dialog-prefix-add-glyph {
+    display: block;
+    width: 11px;
+    height: 11px;
 }
 
 .agent-dialog-prefix-add:hover:not(:disabled) {

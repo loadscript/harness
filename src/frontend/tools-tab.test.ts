@@ -120,10 +120,13 @@ import type { SessionToolRowSeed } from './session-config-test-support';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sessionConfigDouble, sessionToolPage, sessionToolRow } from './session-config-test-support';
 import { viewAwareFetch } from './view-test-support';
-// The two glyphs a row's corner mark can wear (./ui/info-icon.ts). R4 states the failure figure as
-// DATA — the warning path mounted under a `data-toggle='error'` hook — rather than as a colour no
-// jsdom run can compute.
-import { INFO_ICON_PATH, WARNING_ICON_PATH } from './ui/info-icon';
+// The two glyphs a row's corner mark can wear (./ui/info-icon.ts — @rightless/icons geometry,
+// mounted through its string layer). R4 states the failure figure as DATA — the warning triangle's
+// `d` mounted under a `data-toggle='error'` hook — rather than as a colour no jsdom run can
+// compute. The discriminators are the FIRST <path> each glyph mounts (info's ring is a <circle>,
+// so its first path is the stem); hardcoded from the icon package's definitions.
+const INFO_GLYPH_D = 'M12 16v-4';
+const WARNING_GLYPH_D = 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z';
 
 const defaults = { baseURL: 'http://provider/v1', model: 'm1', hasApiKey: false };
 
@@ -526,8 +529,20 @@ it('lists core tools in the global tools view, calls with the captured session a
     const toggle = toolsToggle();
     expect(toggle.type).toBe('button');
     expect(toggle.getAttribute('aria-label')).toBe('Tools');
-    expect(toggle.textContent).toBe('⚒');
-    expect(toggle.querySelector('[aria-hidden="true"]')?.textContent).toBe('⚒');
+    // T5e: the hammer is the drawn @rightless/icons `hammer` figure (new package
+    // definition, T5e batch; exact geometry hardcoded; a redraw in the icon package must
+    // fail here) — no text node, and the mark stays aria-hidden decoration out of the tab
+    // order. happy-dom serializes svg children as `<rect ...></rect>` / `<path ...></path>`,
+    // hence the element-level pins.
+    expect(toggle.textContent).toBe('');
+    const hammer = toggle.querySelector('svg.tools-toggle-icon');
+    expect(hammer?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(hammer?.getAttribute('aria-hidden')).toBe('true');
+    expect(hammer?.getAttribute('focusable')).toBe('false');
+    expect(
+        ['x', 'y', 'width', 'height', 'rx'].map((attr) => hammer?.querySelector('rect')?.getAttribute(attr))
+    ).toEqual(['4', '4', '16', '6', '2']);
+    expect(hammer?.querySelector('path')?.getAttribute('d')).toBe('M12 10v10');
     expect(toggle.getAttribute('aria-controls')).toBe('harness-stage');
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     expect(byClass('.stage', 'div').id).toBe('harness-stage');
@@ -1059,7 +1074,7 @@ const toolInfo = (name: string): HTMLButtonElement =>
 // with the resting path) is a mark whose shape and colour disagree. The plugin pane's test file
 // pins the same pair for its own marks (./plugins-tab.test.ts `markState`).
 const markState = (control: HTMLButtonElement): string =>
-    `${control.dataset.toggle ?? 'idle'}:${control.querySelector('path')?.getAttribute('d') === WARNING_ICON_PATH ? 'warning' : 'info'}`;
+    `${control.dataset.toggle ?? 'idle'}:${control.querySelector('path')?.getAttribute('d') === WARNING_GLYPH_D ? 'warning' : 'info'}`;
 
 // The mark's accessible name and its tooltip, stated together: this UI's rule is that a `title` is
 // never the only signal, so the two carry the SAME words — in the failure state, the server's
@@ -1188,7 +1203,7 @@ it('paints one corner info button on EVERY row, the harness-owned core row inclu
     // child. `data-toggle='error'` and the warning path appear together, and only while a refused
     // enablement PATCH is outstanding on THIS row (see the switch tests below).
     expect(markState(readMark)).toBe('idle:info');
-    expect(readMark.querySelector('path')?.getAttribute('d')).toBe(INFO_ICON_PATH);
+    expect(readMark.querySelector('path')?.getAttribute('d')).toBe(INFO_GLYPH_D);
     expect(readMark.children).toHaveLength(1);
 
     // The TILE is the switch (R1 swap): `aria-pressed` IS the enabled figure for assistive
@@ -1398,7 +1413,7 @@ it('switches a tool off and back on with one tile click, and repaints the row fr
     // glyph, the resting name, no `data-toggle`. A green edge with a red mark beside it would
     // claim the same row both succeeded and failed.
     expect(markState(mark)).toBe('idle:info');
-    expect(mark.querySelector('path')?.getAttribute('d')).toBe(INFO_ICON_PATH);
+    expect(mark.querySelector('path')?.getAttribute('d')).toBe(INFO_GLYPH_D);
     expect(markNaming(mark)).toEqual(['Details for read', 'Details for read']);
 
     // A second press inverts what the SERVER reported (the cache moved with the re-read), and the
@@ -1477,7 +1492,7 @@ it('marks a refused switch on that row\u2019s corner mark and keeps the server s
     // is in the control's accessible name and its tooltip — the shape and the words, never colour
     // alone. The mark still only opens the dialog: a refused row is not an inert row.
     expect(markState(mark)).toBe('error:warning');
-    expect(mark.querySelector('path')?.getAttribute('d')).toBe(WARNING_ICON_PATH);
+    expect(mark.querySelector('path')?.getAttribute('d')).toBe(WARNING_GLYPH_D);
     expect(mark.children).toHaveLength(1);
     expect(markNaming(mark)).toEqual([
         `Details for read · switch failed: ${message}`,
@@ -1551,7 +1566,7 @@ it('takes the refusal mark off a tool row whose next switch is accepted', async 
     expect(row.dataset.enabled).toBe('false');
     expect(row.getAttribute('aria-pressed')).toBe('false');
     expect(markState(mark)).toBe('idle:info');
-    expect(mark.querySelector('path')?.getAttribute('d')).toBe(INFO_ICON_PATH);
+    expect(mark.querySelector('path')?.getAttribute('d')).toBe(INFO_GLYPH_D);
     expect(markNaming(mark)).toEqual(['Details for read', 'Details for read']);
     expect(byClass('.status-text', 'span').textContent).toBe('idle');
 });
@@ -2126,7 +2141,7 @@ it('switches a formerly-protected core row (`write`) from its tile, and the gree
 
     // Nothing was refused, so the row wears no warning glyph and the pill is idle again.
     expect(markState(mark)).toBe('idle:info');
-    expect(mark.querySelector('path')?.getAttribute('d')).toBe(INFO_ICON_PATH);
+    expect(mark.querySelector('path')?.getAttribute('d')).toBe(INFO_GLYPH_D);
     expect(markNaming(mark)).toEqual(['Details for write', 'Details for write']);
     expect(byClass('.status-text', 'span').textContent).toBe('idle');
     expect(byClass('.status-detail', 'span').textContent).toBe('');

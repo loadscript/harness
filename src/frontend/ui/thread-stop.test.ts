@@ -161,6 +161,18 @@ const labelText = (button: HTMLButtonElement): string =>
 const glyphText = (button: HTMLButtonElement): string =>
     button.querySelector<HTMLElement>('.action-glyph')?.textContent ?? '';
 
+// T5e: the bar's figures are drawn now (delete = @rightless/icons `close`, stop = `stop`
+// square), so the glyph pins are geometry: this helper flattens the square's exact box.
+const glyphSquare = (button: HTMLButtonElement): string => {
+    const rect = button.querySelector('svg.action-glyph rect');
+
+    return rect === null
+        ? ''
+        : ['x', 'y', 'width', 'height', 'rx']
+              .map((attr) => rect.getAttribute(attr))
+              .join(',');
+};
+
 // R3: no layer of any kind may exist around a Stop press. Counting every panel beats the
 // old content filter (which could not tell a second transcript apart from a confirmation),
 // so `confirmNothing` now means "nothing is stacked at all".
@@ -290,7 +302,9 @@ describe('the Stop control while work is live', () => {
         expect(button.classList.contains('thread-stop')).toBe(true);
 
         expect(labelText(button)).toBe('Stop');
-        expect(glyphText(button)).toBe('■');
+        // T5e: the drawn `stop` square (exact box hardcoded) — the `■` character contributed text.
+        expect(glyphText(button)).toBe('');
+        expect(glyphSquare(button)).toBe('6,6,12,12,1');
         expect(button.getAttribute('aria-label')).toBe('Stop thread RR1');
         // No confirmation wording anywhere: the title states the action, nothing else.
         expect(button.title).toBe('Stop this thread');
@@ -448,7 +462,9 @@ describe('stop in flight, and delete after it', () => {
         expect(pending).toHaveLength(1);
         expect(button.disabled).toBe(true);
         expect(labelText(button)).toBe('Stopping…');
-        expect(glyphText(button)).toBe('■');
+        // T5e: the drawn `stop` square (exact box hardcoded) — the `■` character contributed text.
+        expect(glyphText(button)).toBe('');
+        expect(glyphSquare(button)).toBe('6,6,12,12,1');
         expect(button.getAttribute('aria-label')).toBe('Stopping thread RR1');
         expect(button.title).toBe('Stopping this thread...');
         // Still one Stop control, never an extra button and never a dialog.
@@ -504,7 +520,9 @@ describe('stop in flight, and delete after it', () => {
         expect(button.classList.contains('thread-stop')).toBe(false);
         expect(button.className).toBe('thread-delete');
         expect(labelText(button)).toBe('Delete');
-        expect(glyphText(button)).toBe('X');
+        // T5e: the drawn `close` cross (exact `d` hardcoded) — the `X` character contributed text.
+        expect(glyphText(button)).toBe('');
+        expect(button.querySelector('svg.action-glyph path')?.getAttribute('d')).toBe('M6 6l12 12M18 6L6 18');
         expect(button.getAttribute('aria-label')).toBe('Delete thread RR1');
         expect(button.title).toBe(
             'Delete this thread: it leaves this session, and its transcript is kept until the session is deleted'

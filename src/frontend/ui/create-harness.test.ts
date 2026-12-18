@@ -137,6 +137,18 @@ describe('createCreateHarnessPanel', () => {
         ]);
         expect(document.querySelectorAll('.create-chip-flag')).toHaveLength(1);
         expect(document.querySelector('.create-chip-flag')?.textContent).toBe('entry');
+        // T5d: each chip's rank stepper draws the @rightless/icons `minus` (raise, toward A)
+        // / `plus` (lower) figure — exact `d` hardcoded; the characters they replaced
+        // contributed text, the figures contribute none.
+        expect(
+            [...document.querySelectorAll<HTMLElement>('.chip-rank-step')].map((button) => button.textContent)
+        ).toEqual(['', '', '', '']);
+        expect(
+            [...document.querySelectorAll('.chip-rank-raise path')].map((path) => path.getAttribute('d'))
+        ).toEqual(['M5 12h14', 'M5 12h14']);
+        expect(
+            [...document.querySelectorAll('.chip-rank-lower path')].map((path) => path.getAttribute('d'))
+        ).toEqual(['M12 5v14M5 12h14', 'M12 5v14M5 12h14']);
         // The slug is still carried internally (chip `data-agent`), and only an ADDED member has
         // a remove control: the entry agent leaves the team through the entry select, which is the
         // single choice that put it there. The remove control names the one-word title (R3/F4).
@@ -144,6 +156,24 @@ describe('createCreateHarnessPanel', () => {
             'Remove Summarizer from the new harness'
         );
         expect(chips[0]?.querySelector('.chip-remove')).toBeNull();
+        // T5c: the remove draws the @rightless/icons `close` glyph (exact `d` hardcoded; a
+        // redraw in the icon package must fail here) as a decorative svg child — the `×`
+        // character it replaced contributed text, the glyph contributes none, and the
+        // accessible name stays the button's own `aria-label` above.
+        const addedRemove = chips[1]?.querySelector<HTMLButtonElement>('.chip-remove');
+        expect(addedRemove?.textContent).toBe('');
+        expect(addedRemove?.querySelector('svg.chip-remove-glyph')?.getAttribute('viewBox')).toBe(
+            '0 0 24 24'
+        );
+        expect(addedRemove?.querySelector('svg.chip-remove-glyph')?.getAttribute('aria-hidden')).toBe(
+            'true'
+        );
+        expect(addedRemove?.querySelector('svg.chip-remove-glyph')?.getAttribute('focusable')).toBe(
+            'false'
+        );
+        expect(addedRemove?.querySelector('svg.chip-remove-glyph path')?.getAttribute('d')).toBe(
+            'M6 6l12 12M18 6L6 18'
+        );
 
         submit();
         await tick();

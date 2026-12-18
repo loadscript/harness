@@ -296,7 +296,12 @@ it('turns the same control back into Delete once the stopped roster lands, and t
     expect(button.classList.contains('thread-stop')).toBe(false);
     expect(button.className).toBe('thread-delete');
     expect(button.querySelector('.action-label')?.textContent).toBe('Delete');
-    expect(button.querySelector('.action-glyph')?.textContent).toBe('X');
+    // T5e: the `X` character became the drawn @rightless/icons `close` figure (exact `d`
+    // hardcoded; the figure morphed back from the stop square by protection state) — no
+    // text node.
+    expect(button.querySelector('.action-glyph')?.textContent).toBe('');
+    expect(button.querySelector('svg.action-glyph')?.getAttribute('data-figure')).toBe('delete');
+    expect(button.querySelector('svg.action-glyph path')?.getAttribute('d')).toBe('M6 6l12 12M18 6L6 18');
     expect(button.getAttribute('aria-label')).toBe('Delete thread IN1');
     expect(button.title).toBe(
         'Delete this thread: it leaves this session, and its transcript is kept until the session is deleted'

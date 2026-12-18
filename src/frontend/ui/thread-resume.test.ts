@@ -34,10 +34,11 @@
 //   - a delete in flight owns the conversation, so Resume is disabled for its duration and
 //     the reason is stated; an unwired host renders an honest disabled Resume with the
 //     missing-transport reason and a press does nothing;
-//   - the copy pair is `Resume` / `▶` (`.action-label` + `.action-glyph`), the play
-//     triangle being the character the composer's send button already uses — this package
-//     has no icon library. The mobile glyph swap is a DESCENDANT rule of the bar, so the
-//     third control inherits `▶` with no resume-specific selector; and every STATE rule it
+//   - the copy pair is `Resume` / the play figure (`.action-label` + `.action-glyph`);
+//     T5d: the glyph node is the drawn @rightless/icons `play` svg CARRYING that class
+//     (the `▶` character it replaced was text — the composer's send mark made the same
+//     migration earlier). The mobile glyph swap is a DESCENDANT rule of the bar, so the
+//     third control inherits the figure with no resume-specific selector; and every STATE rule it
 //     needs is a SHARED list with its two siblings — sizing, `:focus-visible`, and the
 //     `:disabled` dim (a disabled Resume that stayed full-opacity with a live-looking pointer
 //     next to two dimmed buttons would misreport the affordance in exactly the state where
@@ -270,8 +271,12 @@ const resumeOf = (turn: TurnHandle): HTMLButtonElement =>
 const labelText = (button: HTMLButtonElement): string =>
     button.querySelector<HTMLElement>('.action-label')?.textContent ?? '';
 
-const glyphText = (button: HTMLButtonElement): string =>
-    button.querySelector<HTMLElement>('.action-glyph')?.textContent ?? '';
+// T5d: the Resume glyph is the drawn @rightless/icons `play` svg (it CARRIES the
+// `action-glyph` class), so the pin is its exact geometry — a redraw in the icon package
+// must fail here. The `▶` character it replaced was text; happy-dom serializes svg
+// children as `<path ...></path>`, hence the element-level query.
+const glyphPath = (button: HTMLButtonElement): string | null =>
+    button.querySelector<SVGPathElement>('svg.action-glyph path')?.getAttribute('d') ?? null;
 
 // No layer of any kind may appear on a Resume press (the Stop tests' `confirmNothing`).
 // Counting panels beats the old content filter on the removed confirmation's class: it
@@ -438,7 +443,7 @@ describe('the Resume control while the conversation has an answer that never arr
                     !painted[status]![turnStatus]
                 ]);
                 expect(labelText(button)).toBe('Resume');
-                expect(glyphText(button)).toBe('▶');
+                expect(glyphPath(button)).toBe('M5 3l14 9-14 9z');
                 expect(button.getAttribute('aria-label')).toBe('Resume thread RR1');
             }
         }
@@ -507,7 +512,7 @@ describe('the Resume control while the conversation has an answer that never arr
         // Desktop copy and the mobile glyph, in ONE node pair — the same anatomy as
         // `Delete`/`X` and `Transcript`/`{}`, and what the bar's descendant CSS rule swaps.
         expect(labelText(button)).toBe('Resume');
-        expect(glyphText(button)).toBe('▶');
+        expect(glyphPath(button)).toBe('M5 3l14 9-14 9z');
         expect(button.getAttribute('aria-label')).toBe('Resume thread RR1');
         expect(button.title).toBe('Resume this stopped thread');
 
@@ -549,7 +554,7 @@ describe('the Resume control while the conversation has an answer that never arr
         expect(pending).toHaveLength(1);
         expect(button.disabled).toBe(true);
         expect(labelText(button)).toBe('Resuming…');
-        expect(glyphText(button)).toBe('▶');
+        expect(glyphPath(button)).toBe('M5 3l14 9-14 9z');
         expect(button.getAttribute('aria-label')).toBe('Resuming thread RR1');
         expect(button.title).toBe('Resuming this thread...');
         // Still ONE Resume control, never a second button and never a dialog.
@@ -663,7 +668,7 @@ describe('the Resume control while the conversation has an answer that never arr
         expect(button.hidden).toBe(false);
         expect(button.disabled).toBe(false);
         expect(labelText(button)).toBe('Resume');
-        expect(glyphText(button)).toBe('▶');
+        expect(glyphPath(button)).toBe('M5 3l14 9-14 9z');
 
         button.click();
         await flush();
@@ -803,7 +808,7 @@ describe('the Resume control while the conversation has an answer that never arr
         expect(button.hidden).toBe(false);
         expect(button.disabled).toBe(true);
         expect(labelText(button)).toBe('Resume');
-        expect(glyphText(button)).toBe('▶');
+        expect(glyphPath(button)).toBe('M5 3l14 9-14 9z');
         expect(button.getAttribute('aria-label')).toBe('Resume thread RR1');
         expect(button.title).toBe('Thread resume is not wired in this host.');
 
@@ -961,7 +966,8 @@ describe('the Resume control in the stylesheet contract', () => {
 
     it('swaps the Resume label for its play glyph on a phone, with no resume-specific rule', () => {
         // The narrow-surface swap is ONE pair of DESCENDANT rules over the three bars, so the
-        // third control inherits `▶` from the same mechanism that gives a phone `X` and `{}`.
+        // third control inherits its play figure from the same mechanism that gives a phone
+        // its Delete and Transcript figures (T5e: all three are drawn now).
         expect(css).toMatch(
             /@media \(max-width: 600px\) \{[\s\S]*?:is\(\.tile-transcript-action, \.thread-transcript-action, \.thread-focus-actions\) \.action-label \{\s*display: none;\s*\}/
         );
@@ -983,8 +989,8 @@ describe('the Resume control in the stylesheet contract', () => {
         // file order: exactly the three SHARED state lists it joins as a sibling entry —
         // sizing, `:focus-visible`, `:disabled` — plus the only two rules of its own, the
         // right-edge auto margin and the hidden-state hand-back to Transcript. Nothing here
-        // restates a shared rule for Resume, which is what keeps a phone's `▶`, its focus ring
-        // and its dimmed state from drifting away from Delete's and Transcript's.
+        // restates a shared rule for Resume, which is what keeps a phone's play figure, its
+        // focus ring and its dimmed state from drifting away from Delete's and Transcript's.
         expect(rules.split('\n').filter((line) => line.includes('.resume-open'))).toEqual([
             '.resume-open,',
             '.resume-open {',

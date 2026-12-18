@@ -324,7 +324,12 @@ describe('the header session cycler and its `+` (T7/T9)', () => {
         expect(pill.previousElementSibling?.className).toBe('main-title');
         // R2 (T9): the create control is the very next item, so the two read as one group.
         expect(pill.nextElementSibling).toBe(headerNew());
-        expect(headerNew().textContent).toBe('+');
+        // T5d: the `+` is the @rightless/icons `plus` glyph drawn as a decorative svg child
+        // (exact `d` hardcoded) — no text node.
+        expect(headerNew().textContent).toBe('');
+        expect(headerNew().querySelector('svg.session-new-glyph path')?.getAttribute('d')).toBe(
+            'M12 5v14M5 12h14'
+        );
         expect(headerNew().getAttribute('aria-label')).toBe('New session');
         expect(headerNew().title).toBe('New session');
         expect(headerNew().parentElement?.className).toBe('harness-title-row');

@@ -936,7 +936,14 @@ it('boots the three-column shell, streams a turn and resolves server timings', a
     expect(document.querySelector('.agent-row-wrap .link-button')).toBeNull();
     // R1 (T3) + R4 (T9): the create action is the compact `+` beside the cycler. Its
     // accessible name is still the full phrase (a bare "+" is not a name an AT can act on).
-    expect(document.querySelector('.harness-title-row .new-session')?.textContent).toBe('+');
+    // T5d: the `+` is the @rightless/icons `plus` glyph drawn as a decorative svg child
+    // (exact `d` hardcoded; a redraw in the icon package must fail here) — no text node.
+    expect(document.querySelector('.harness-title-row .new-session')?.textContent).toBe('');
+    expect(
+        document
+            .querySelector('.harness-title-row .new-session svg.session-new-glyph path')
+            ?.getAttribute('d')
+    ).toBe('M12 5v14M5 12h14');
     expect(document.querySelector('.harness-title-row .new-session')?.getAttribute('aria-label')).toBe(
         'New session'
     );
@@ -1440,7 +1447,14 @@ it('restores a remembered session with its frozen team and server timings', asyn
     expect(document.querySelector('.agent-lock')).toBeNull();
     expect(document.querySelector('.agent-lock-text')).toBeNull();
     expect(document.querySelector('.agent-row-wrap .link-button')).toBeNull();
-    expect(byClass('.harness-title-row .new-session', 'button').textContent).toBe('+');
+    // T5d: the drawn @rightless/icons `plus` figure (see the first pin above for the
+    // contract) — no text node, exact geometry.
+    expect(byClass('.harness-title-row .new-session', 'button').textContent).toBe('');
+    expect(
+        byClass('.harness-title-row .new-session', 'button')
+            .querySelector('svg.session-new-glyph path')
+            ?.getAttribute('d')
+    ).toBe('M12 5v14M5 12h14');
     expect(byClass('.harness-title-row .new-session', 'button').disabled).toBe(false);
     // R2: models are not part of the frozen team, so the dropdown stays usable on a
     // saved session and promises the next request in THIS chat — for every member,
@@ -4613,7 +4627,19 @@ it('deletes an inactive session on the first click, with no confirmation panel',
 
     dashboard();
     const del = byClass('.session-pill[data-session-id="s2"] .session-pill-delete', 'button');
-    expect(del.textContent).toBe('×');
+    // The delete figure is the @rightless/icons `close` glyph (ICON_CLOSE — two diagonal
+    // strokes, exact `d` hardcoded; a redraw in the icon package must fail here), mounted as
+    // a decorative svg child — happy-dom serializes it as `<path ...></path>`, so the pins
+    // are element/attribute level. The accessible name is the `aria-label` below.
+    expect(del.textContent).toBe('');
+    expect([...del.children].map((child) => child.getAttribute('class'))).toEqual([
+        'session-pill-delete-glyph'
+    ]);
+    const mark = del.querySelector('svg.session-pill-delete-glyph');
+    expect(mark?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(mark?.getAttribute('aria-hidden')).toBe('true');
+    expect(mark?.getAttribute('focusable')).toBe('false');
+    expect(mark?.querySelector('path')?.getAttribute('d')).toBe('M6 6l12 12M18 6L6 18');
     expect(del.getAttribute('aria-label')).toBe('Delete session s2');
     // T1/R1: the sentence the confirmation panel used to print is the control's own
     // tooltip, so the warning survives the removed step.

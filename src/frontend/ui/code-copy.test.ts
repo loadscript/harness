@@ -89,8 +89,10 @@ it('uses the shared copy glyph and the hidden live feedback child', () => {
     expect(icon).not.toBeNull();
     expect(icon?.getAttribute('aria-hidden')).toBe('true');
     expect(icon?.getAttribute('focusable')).toBe('false');
+    // The @rightless/icons `copy` glyph's back-sheet path (the front sheet is a <rect>, so
+    // `path` lands here first) — exact `d`, hardcoded.
     expect(icon?.querySelector('path')?.getAttribute('d')).toBe(
-        'M9 9.5h9.5v9.5H9z M15 5H5.5v9.5'
+        'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'
     );
 
     const feedback = button.querySelector('.dialog-copy-feedback');

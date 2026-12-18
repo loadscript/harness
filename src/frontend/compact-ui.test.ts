@@ -688,7 +688,10 @@ it('opens the create-harness form in the shared dialog with its close control (F
     if (close === null) throw new Error('missing dialog close button');
 
     expect(close.className).toBe('dialog-close');
-    expect(close.textContent).toBe('×');
+    // The mark is the @rightless/icons `close` glyph (a decorative SVG — the aria-label below
+    // is the accessible name), not a text character.
+    expect(close.textContent).toBe('');
+    expect(close.querySelector('svg path')?.getAttribute('d')).toBe('M6 6l12 12M18 6L6 18');
     expect(close.getAttribute('aria-label')).toBe('Close');
 });
 

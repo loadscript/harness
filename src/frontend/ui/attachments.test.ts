@@ -378,6 +378,23 @@ it('builds a chip whose visible label is the filename and whose remove control i
     expect(remove?.tagName).toBe('BUTTON');
     expect(remove?.type).toBe('button');
     expect(remove?.getAttribute('aria-label')).toBe('Remove report.pdf ([PDF 1])');
+    // T5c: the remove draws the @rightless/icons `close` glyph (exact `d` hardcoded; a
+    // redraw in the icon package must fail here) as a decorative svg child — the `×`
+    // character it replaced contributed text, the glyph contributes none, and the
+    // accessible name stays the button's own `aria-label` above.
+    expect(remove?.textContent).toBe('');
+    expect(remove?.querySelector('svg.attachment-remove-glyph')?.getAttribute('viewBox')).toBe(
+        '0 0 24 24'
+    );
+    expect(remove?.querySelector('svg.attachment-remove-glyph')?.getAttribute('aria-hidden')).toBe(
+        'true'
+    );
+    expect(remove?.querySelector('svg.attachment-remove-glyph')?.getAttribute('focusable')).toBe(
+        'false'
+    );
+    expect(remove?.querySelector('svg.attachment-remove-glyph path')?.getAttribute('d')).toBe(
+        'M6 6l12 12M18 6L6 18'
+    );
     // The chip itself is never a button, so no interactive element is nested.
     expect(chip.querySelector('button button')).toBeNull();
     expect(chip.querySelector('button')?.parentElement).toBe(chip);

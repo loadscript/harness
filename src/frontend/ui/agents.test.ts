@@ -100,6 +100,41 @@ describe('createAgentRow', () => {
         expect(tiles.map((tile) => tile.dataset.rank ?? '')).toEqual(['A', 'B']);
 
         expect(removeButtons(element).map((button) => button.disabled)).toEqual([false, false]);
+
+        // T5c: each remove draws the @rightless/icons `close` glyph (exact `d` hardcoded; a
+        // redraw in the icon package must fail here) as a decorative svg child — the `×`
+        // character it replaced contributed text, the glyph contributes none, and the
+        // accessible name stays the button's own `aria-label`.
+        expect(removeButtons(element).map((button) => button.textContent)).toEqual(['', '']);
+        expect(
+            removeButtons(element).map((button) =>
+                button.querySelector('svg.agent-remove-glyph path')?.getAttribute('d')
+            )
+        ).toEqual(['M6 6l12 12M18 6L6 18', 'M6 6l12 12M18 6L6 18']);
+        expect(removeButtons(element)[0].querySelector('svg')?.getAttribute('viewBox')).toBe(
+            '0 0 24 24'
+        );
+        expect(removeButtons(element)[0].querySelector('svg')?.getAttribute('aria-hidden')).toBe(
+            'true'
+        );
+        expect(removeButtons(element)[0].querySelector('svg')?.getAttribute('focusable')).toBe(
+            'false'
+        );
+
+        // T5d: each rank stepper draws the @rightless/icons `minus` (raise, toward A) /
+        // `plus` (lower) figure — exact `d` hardcoded; the characters they replaced
+        // contributed text, the figures contribute none.
+        expect(
+            [...element.querySelectorAll<HTMLElement>('.agent-rank-step')].map((button) => button.textContent)
+        ).toEqual(['', '', '', '']);
+        expect([...element.querySelectorAll('.agent-rank-raise path')].map((path) => path.getAttribute('d'))).toEqual([
+            'M5 12h14',
+            'M5 12h14'
+        ]);
+        expect([...element.querySelectorAll('.agent-rank-lower path')].map((path) => path.getAttribute('d'))).toEqual([
+            'M12 5v14M5 12h14',
+            'M12 5v14M5 12h14'
+        ]);
     });
 
     it('disables removing the only agent', () => {
@@ -195,6 +230,11 @@ describe('createAgentRow', () => {
 
         expect(add?.getAttribute('aria-expanded')).toBe('false');
         expect(picker?.hidden).toBe(true);
+        // T5d: the add button's `+` is the @rightless/icons `plus` glyph drawn as a
+        // decorative svg child (exact `d` hardcoded) — no text node, and the accessible
+        // name is the button's own `aria-label`.
+        expect(add?.textContent).toBe('');
+        expect(add?.querySelector('svg.agent-add-glyph path')?.getAttribute('d')).toBe('M12 5v14M5 12h14');
 
         add?.click();
         expect(picker?.hidden).toBe(false);
@@ -316,9 +356,13 @@ describe('phone team summary', () => {
         expect(summary.getAttribute('aria-controls')).toBe(row.id);
         expect(summary.querySelector('.agent-summary-label')?.textContent).toBe('Instruct');
         expect(summary.querySelector('.agent-summary-meta')?.textContent).toBe('2 agents');
-        const icon = summary.querySelector('.agent-summary-icon');
-        expect(icon?.textContent).toBe('▾');
+        // T5d: the chevron is the @rightless/icons `chevronDown` glyph drawn as an svg
+        // child carrying the SAME class (the open-state rotate rule keys on it); exact `d`
+        // hardcoded, and the mark stays aria-hidden decoration.
+        const icon = summary.querySelector('svg.agent-summary-icon');
+        expect(icon?.getAttribute('viewBox')).toBe('0 0 24 24');
         expect(icon?.getAttribute('aria-hidden')).toBe('true');
+        expect(icon?.querySelector('path')?.getAttribute('d')).toBe('M6 9l6 6 6-6');
         // Collapsed is the ABSENCE of a data state, so nothing styles an open row.
         expect(element.dataset.open).toBeUndefined();
 

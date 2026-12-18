@@ -83,6 +83,12 @@ import { HIGHEST_RANK, LOWEST_RANK, isAgentRank, rankLabelOf, stepRank } from '.
 // Per-agent dropdowns show the catalogue alphabetically; the global dropdown in
 // main.ts keeps provider order, so the helper is intentionally only used here.
 import { sortModelIds } from './model-order';
+// The row's drawn figures: @rightless/icons via the SVG STRING layer (`src/components/svg`),
+// deep-imported so the package barrel's React layer never enters this framework-free
+// bundle. Each constant is pure inner-SVG markup mounted with innerHTML into the decorative
+// shell `createGlyphMark` builds (same construction as ./dialog.ts): `close` on the tile
+// remove, `plus`/`minus` on the rank stepper, `chevronDown` on the summary disclosure.
+import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_MINUS, ICON_PLUS } from '@rightless/icons/src/components/svg';
 
 export type AgentRowOptions = {
     // Member names in display order (entry agent first); the entry agent is also
@@ -197,6 +203,25 @@ const el = <K extends keyof HTMLElementTagNameMap>(
     if (className !== undefined) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+};
+
+// The one drawing routine for this file's decorated figures: @rightless/icons markup in an
+// SVG-namespace shell — aria-hidden and focusable=false keep every mark out of its
+// control's accessible name and the tab order. One fresh node per use: every control owns
+// its own button/summary. Sized by the `*-glyph` rules in styles.css (the characters they
+// replaced were font-sized).
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+const createGlyphMark = (content: string, className: string): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', className);
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = content;
+
+    return icon;
 };
 
 // Unique ids for `aria-controls`; a module counter is enough for one document.
@@ -485,8 +510,10 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
     summary.type = 'button';
     summary.setAttribute('aria-controls', teamId);
     summary.setAttribute('aria-expanded', options.expanded === true ? 'true' : 'false');
-    const summaryChevron = el('span', 'agent-summary-icon', '▾');
-    summaryChevron.setAttribute('aria-hidden', 'true');
+    // T5d: the `▾` character became the @rightless/icons `chevronDown` glyph. The class
+    // stays on the drawn svg so the open-state rotate rule in styles.css keeps working on
+    // it; aria-hidden comes from the factory (the span carried it by hand).
+    const summaryChevron = createGlyphMark(ICON_CHEVRON_DOWN, 'agent-summary-icon');
     summary.append(
         el('span', 'agent-summary-label', teamLabel),
         el(
@@ -530,7 +557,9 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
 
     const addButton = el('button', 'agent-add');
     addButton.type = 'button';
-    addButton.textContent = '+';
+    // T5d: the `+` character became the @rightless/icons `plus` glyph; the accessible
+    // name stays the button's own `aria-label` (set below).
+    addButton.append(createGlyphMark(ICON_PLUS, 'agent-add-glyph'));
     addButton.setAttribute('aria-label', 'Add an agent');
     addButton.setAttribute('aria-expanded', 'false');
     addButton.setAttribute('aria-controls', pickerId);
@@ -712,10 +741,16 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
         // paints the Rank A identity colour).
         if (stated !== undefined) row.dataset.rank = stated;
 
-        const raise = el('button', 'agent-rank-step agent-rank-raise', '−');
+        // T5d: the `−`/`+` characters became the @rightless/icons `minus`/`plus` glyphs —
+        // same visual mapping as before (raise steps toward A with the minus figure, lower
+        // steps toward the bottom with the plus), and the accessible names below still say
+        // exactly what each press does.
+        const raise = el('button', 'agent-rank-step agent-rank-raise');
         raise.type = 'button';
-        const lower = el('button', 'agent-rank-step agent-rank-lower', '+');
+        raise.append(createGlyphMark(ICON_MINUS, 'agent-rank-step-glyph'));
+        const lower = el('button', 'agent-rank-step agent-rank-lower');
         lower.type = 'button';
+        lower.append(createGlyphMark(ICON_PLUS, 'agent-rank-step-glyph'));
 
         // `stepRank(rank, -1)` = one step up in authority, `+1` = one step down. The
         // target is named in the accessible name so the press states its effect
@@ -863,7 +898,12 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
 
         const remove = el('button', 'agent-remove');
         remove.type = 'button';
-        remove.textContent = '×';
+        // The @rightless/icons `close` glyph (two diagonal strokes) replaces the `×` text
+        // glyph: DISMISS/CLEAR semantics on a per-tile remove, same shell-plus-innerHTML
+        // construction as ./dialog.ts. The accessible name stays on the button's
+        // `aria-label`; the mark is decoration (aria-hidden, out of the tab order). Sized
+        // by the `.agent-remove-glyph` rule in styles.css.
+        remove.append(createGlyphMark(ICON_CLOSE, 'agent-remove-glyph'));
         remove.setAttribute('aria-label', `Remove ${label}`);
         // The last agent is the entry point: removing it would leave nothing to
         // run, so it is disabled rather than silently rejected.

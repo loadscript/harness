@@ -790,7 +790,12 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
     expect(document.querySelector('.agent-row-wrap .link-button')).toBeNull();
     const headerNewSession = byClass('.harness-title-row .new-session', 'button');
     // R4 (T9): the create control is the compact `+` beside the cycler, not `+ New`.
-    expect(headerNewSession.textContent).toBe('+');
+    // T5d: the `+` is the @rightless/icons `plus` glyph drawn as a decorative svg child
+    // (exact `d` hardcoded) — no text node.
+    expect(headerNewSession.textContent).toBe('');
+    expect(headerNewSession.querySelector('svg.session-new-glyph path')?.getAttribute('d')).toBe(
+        'M12 5v14M5 12h14'
+    );
     expect(headerNewSession.disabled).toBe(false);
 
     // Effective live values (not the live descriptor's map, which only has instruct)

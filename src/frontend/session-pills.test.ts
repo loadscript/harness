@@ -298,7 +298,10 @@ it('lists every saved session of the harness in the dashboard behind the Instruc
             role: 'listitem',
             tag: 'span',
             children: ['session-pill-select', 'session-pill-delete'],
-            text: 's1×'
+            // T5b: the delete button's `×` character became the @rightless/icons `close`
+            // glyph (a drawn svg child, no text node), so the pill's textContent is the
+            // select button's id alone.
+            text: 's1'
         },
         {
             id: 's2',
@@ -308,7 +311,7 @@ it('lists every saved session of the harness in the dashboard behind the Instruc
             role: 'listitem',
             tag: 'span',
             children: ['session-pill-select', 'session-pill-delete'],
-            text: 's2×'
+            text: 's2'
         }
     ]);
 
@@ -324,8 +327,13 @@ it('lists every saved session of the harness in the dashboard behind the Instruc
     // hold their own select/delete buttons, so counting buttons here would prove nothing.)
     expect([...bar.children].map((node) => node.className)).toEqual(['session-pills']);
     // …and the header's `+` is the page's ONLY create control now, same name, same class.
+    // T5d: the `+` is the @rightless/icons `plus` glyph drawn as a decorative svg child
+    // (exact `d` hardcoded) — no text node.
     expect(document.querySelectorAll('.new-session')).toHaveLength(1);
-    expect(headerNew().textContent).toBe('+');
+    expect(headerNew().textContent).toBe('');
+    expect(headerNew().querySelector('svg.session-new-glyph path')?.getAttribute('d')).toBe(
+        'M12 5v14M5 12h14'
+    );
     expect(headerNew().getAttribute('aria-label')).toBe('New session');
     expect(headerNew().title).toBe('New session');
     expect(headerNew().disabled).toBe(false);

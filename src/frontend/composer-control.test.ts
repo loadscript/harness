@@ -433,16 +433,16 @@ it('paints the single in-field action for every state and never renders old cont
     // The submit figure is a DRAWN play mark, not the `▶` character the control used to
     // paint: a text glyph is centered by its EM BOX, which is what made the triangle read
     // off-centre inside the circle. So the button holds exactly one decorative child, and
-    // its accessible name is still the `aria-label` below. The path's three vertices are
-    // (7.5,4), (7.5,20) and (21,12) — centroid (12,12), the viewBox centre — which is the
-    // optical centering a right-pointing triangle needs and what no font can promise.
+    // its accessible name is still the `aria-label` below. The geometry is the
+    // @rightless/icons `play` glyph (main.ts `createSendMark` mounts ICON_PLAY) — exact `d`,
+    // hardcoded; a redraw in the icon package must fail here, not shift the mark visually.
     expect(action.textContent).toBe('');
     expect([...action.children].map((child) => child.getAttribute('class'))).toEqual([
         'composer-action-glyph'
     ]);
     const sendMark = action.querySelector('svg.composer-action-glyph');
     expect(sendMark?.getAttribute('aria-hidden')).toBe('true');
-    expect(sendMark?.querySelector('path')?.getAttribute('d')).toBe('M7.5 4v16L21 12z');
+    expect(sendMark?.querySelector('path')?.getAttribute('d')).toBe('M5 3l14 9-14 9z');
     expect(action.getAttribute('aria-label')).toBe('Send task');
     // T1/R2: on a hardware-keyboard device the title advertises the real shortcut —
     // a bare Enter sends.
@@ -459,10 +459,28 @@ it('paints the single in-field action for every state and never renders old cont
     expect(action.dataset.action).toBe('stop');
     expect(action.type).toBe('button');
     expect(action.disabled).toBe(false);
-    // The stop figure is the text `×`, and the swap is a real swap: the play mark is gone,
-    // so no frame shows a stop tooltip behind a play triangle.
-    expect(action.textContent).toBe('×');
-    expect(action.querySelector('svg')).toBeNull();
+    // The stop figure is the @rightless/icons `stop` glyph (ICON_STOP — an outlined square,
+    // exact geometry hardcoded; a redraw in the icon package must fail here, not shift the
+    // mark), and the swap is a real swap: the play mark is gone, so no frame shows a stop
+    // tooltip behind a play triangle. happy-dom serializes svg children as `<rect ...></rect>`,
+    // so the pins are element/attribute level — the same style as the play-mark pins above.
+    expect(action.textContent).toBe('');
+    expect([...action.children].map((child) => child.getAttribute('class'))).toEqual([
+        'composer-action-stop-glyph'
+    ]);
+    const stopMark = action.querySelector('svg.composer-action-stop-glyph');
+    expect(stopMark?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(stopMark?.getAttribute('aria-hidden')).toBe('true');
+    expect(stopMark?.getAttribute('focusable')).toBe('false');
+    const square = stopMark?.querySelector('rect');
+    expect(square?.getAttribute('x')).toBe('6');
+    expect(square?.getAttribute('y')).toBe('6');
+    expect(square?.getAttribute('width')).toBe('12');
+    expect(square?.getAttribute('height')).toBe('12');
+    expect(square?.getAttribute('rx')).toBe('1');
+    // Stroke-only family: the square must never be filled (the glyph's own presentation
+    // attributes carry it — cross-reference @rightless/icons svg/definitions.ts).
+    expect(square?.getAttribute('fill')).toBe('none');
     expect(action.getAttribute('aria-label')).toBe('Stop the running task');
     expect(action.title).toBe('Stop');
     // Still one ACTION: the control changed meaning, not identity (the attach
@@ -478,14 +496,17 @@ it('paints the single in-field action for every state and never renders old cont
     expect(action.textContent).toBe('');
     expect(action.querySelector('svg.composer-action-glyph')).not.toBeNull();
 
-    // WHITESPACE + RUNNING is still empty: it must keep the stop X, not offer a
+    // WHITESPACE + RUNNING is still empty: it must keep the stop square, not offer a
     // submit that run() would refuse.
     input.value = '   \n\t';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     expect(action.dataset.action).toBe('stop');
-    expect(action.textContent).toBe('×');
+    // The same stop figure as the first stop frame above — re-mounted by the node-identity
+    // guard, never retyped as a character.
+    expect(action.textContent).toBe('');
+    expect(action.querySelector('svg.composer-action-stop-glyph rect')?.getAttribute('x')).toBe('6');
 
-    // Clicking stop X cancels the whole queue and returns to "no control".
+    // Clicking the stop square cancels the whole queue and returns to "no control".
     input.value = '';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     expect(action.dataset.action).toBe('stop');
@@ -1097,6 +1118,16 @@ it('leaves a bare Enter on a focused chip remove button to the button instead of
 
     const remove = chips[0]?.querySelector<HTMLButtonElement>('.composer-chip-remove');
     if (remove === undefined) throw new Error('missing .composer-chip-remove');
+
+    // T5c: the chip's remove draws the @rightless/icons `close` glyph (exact `d` hardcoded;
+    // a redraw in the icon package must fail here) as a decorative svg child — the `×`
+    // character it replaced contributed text, the glyph contributes none. The keyboard
+    // contract below is unchanged: same button, same focus target.
+    expect(remove.textContent).toBe('');
+    expect(remove.querySelector('svg.composer-chip-remove-glyph')).not.toBeNull();
+    expect(remove.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(remove.querySelector('svg')?.getAttribute('focusable')).toBe('false');
+    expect(remove.querySelector('path')?.getAttribute('d')).toBe('M6 6l12 12M18 6L6 18');
 
     remove.focus();
     expect(document.activeElement).toBe(remove);

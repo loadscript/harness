@@ -162,6 +162,16 @@ import { paintActivity as paintAgentActivity } from './activity';
 import { paintAgentColor } from './agent-color';
 import { openDialog } from './dialog';
 import type { DialogHandle } from './dialog';
+// The preset-row controls' figures: @rightless/icons via the SVG STRING layer
+// (`src/components/svg`), deep-imported so the package barrel's React layer never enters
+// this framework-free bundle. Each constant is pure inner-SVG markup mounted with innerHTML
+// into the decorative shell `createPrefixGlyph` builds (see it below).
+import {
+    ICON_CHEVRON_DOWN,
+    ICON_CHEVRON_UP,
+    ICON_CLOSE,
+    ICON_PLUS
+} from '@rightless/icons/src/components/svg';
 
 // ONE PRESET TURN — the underload agent's `prefix` field: the seeded HISTORY a NEW
 // conversation starts with, injected after every instruction system message and before the
@@ -935,8 +945,11 @@ const selectMemberTab = (options: AgentDialogOptions, state: DialogState, member
 // cause (`hint` from main.ts, never invented).
 const createAddControl = (options: AgentDialogOptions, state: DialogState): HTMLElement => {
     const addable = addableOf(options, state);
-    const add = el('button', 'agent-dialog-add', '+');
+    const add = el('button', 'agent-dialog-add');
     add.type = 'button';
+    // T5d: the `+` character became the @rightless/icons `plus` glyph; the accessible name
+    // stays the button's own `aria-label` (set below).
+    add.append(createGlyphMark(ICON_PLUS, 'agent-dialog-add-glyph'));
     add.setAttribute('aria-label', 'Add an agent to the team');
     add.setAttribute('aria-haspopup', 'true');
     add.setAttribute('aria-expanded', state.adding ? 'true' : 'false');
@@ -1488,7 +1501,11 @@ const createPrefixAddControl = (
     const add = el('button', 'agent-dialog-prefix-add');
     add.type = 'button';
     add.dataset.agent = name;
-    add.textContent = '+ Add turn';
+    // T5d: the `+` prefix of the old '+ Add turn' label became the @rightless/icons
+    // `plus` glyph; the WORD stays text ('Add turn'), and the accessible name is the
+    // button's own `aria-label` (set below), which already said "Add a preset turn …".
+    add.append(createGlyphMark(ICON_PLUS, 'agent-dialog-prefix-add-glyph'));
+    add.append(document.createTextNode('Add turn'));
     add.setAttribute('aria-label', `Add a preset turn for ${label}`);
     add.disabled = locked;
     add.title = locked
@@ -1545,6 +1562,41 @@ const createPrefixTurnsSection = (
     return group;
 };
 
+// The three per-row figures come from @rightless/icons — the repo's single icon source —
+// through its SVG STRING layer, in the shell-plus-innerHTML construction ./dialog.ts uses.
+// 'up'/'down' MOVE a turn earlier/later in the seed order: they are directional moves, not
+// expand/collapse affordances, and the repo normalises every directional move onto the
+// chevron pair; 'remove' is the close cross. Sized by the `.agent-dialog-prefix-glyph`
+// rule in ./agent-dialog.css (the `↑`/`↓`/`×` characters they replaced were sized by the
+// button's font-size). The button keeps its accessible name (`aria-label` set in the
+// builder below); the mark is decoration — aria-hidden and out of the tab order.
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+const PREFIX_GLYPHS: Record<'up' | 'down' | 'remove', string> = {
+    up: ICON_CHEVRON_UP,
+    down: ICON_CHEVRON_DOWN,
+    remove: ICON_CLOSE
+};
+
+const createPrefixGlyph = (action: 'up' | 'down' | 'remove'): SVGSVGElement =>
+    createGlyphMark(PREFIX_GLYPHS[action], 'agent-dialog-prefix-glyph');
+
+// The one drawing routine for this file's decorated figures (the prefix-row three above
+// and the two `plus` buttons below): @rightless/icons markup in an SVG-namespace shell —
+// aria-hidden and focusable=false keep every mark out of its control's accessible name
+// and the tab order. Sized by the `*-glyph` rules in ./agent-dialog.css and styles.css.
+const createGlyphMark = (content: string, className: string): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', className);
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = content;
+
+    return icon;
+};
+
 // The three per-row controls. They deliberately do NOT carry `.agent-dialog-action`: that
 // class is the focus layer's key for the MEMBERSHIP pair, whose key is `action:<action>`
 // alone. A preset row needs its INDEX as well, so it has its own class and its own
@@ -1568,7 +1620,7 @@ const createPrefixTurnAction = (
     button.dataset.action = action;
     button.dataset.agent = name;
     button.dataset.index = String(index);
-    button.textContent = action === 'up' ? '↑' : action === 'down' ? '↓' : '×';
+    button.append(createPrefixGlyph(action));
     button.setAttribute(
         'aria-label',
         action === 'remove'

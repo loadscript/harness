@@ -29,10 +29,34 @@
 
 import type { HarnessAttachment } from '../../types';
 import { attachmentMarker, validateAttachments } from '../../shared';
+// The chip remove figure: @rightless/icons `close` via the SVG STRING layer
+// (`src/components/svg`), deep-imported so the package barrel's React layer never enters
+// this framework-free bundle. Pure inner-SVG markup, mounted with innerHTML into the
+// decorative shell `createRemoveGlyph` builds (same construction as ./dialog.ts).
+import { ICON_CLOSE } from '@rightless/icons/src/components/svg';
 
 // The exact kinds the wire contract accepts. Kept as a local alias so callers do
 // not need to reach into the type module for a union member.
 export type AttachmentKind = HarnessAttachment['kind'];
+
+// The decorative remove figure for attachment chips (see the chip builder below):
+// @rightless/icons `close` markup in an SVG-namespace shell — aria-hidden and
+// focusable=false keep it out of the button's accessible name and the tab order. This
+// module reads the document through `globalThis.document` everywhere (framework-free),
+// so the factory does too. One fresh node per chip.
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+const createRemoveGlyph = (): SVGSVGElement => {
+    const icon = globalThis.document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', 'attachment-remove-glyph');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = ICON_CLOSE;
+
+    return icon;
+};
 
 // Per-kind draft counters. They only ever INCREASE within one draft: removing
 // "[Image 1]" must not renumber "[Image 2]" (the user may have typed around the
@@ -494,7 +518,10 @@ export const attachmentChipElement = (
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'attachment-remove';
-        remove.textContent = '×';
+        // The @rightless/icons `close` glyph replaces the `×` text glyph: DISMISS/CLEAR
+        // semantics on a per-chip remove, same shell-plus-innerHTML construction as
+        // ./dialog.ts. Sized by the `.attachment-remove-glyph` rule in styles.css.
+        remove.append(createRemoveGlyph());
         // The accessible name names the file and its marker, so two same-named
         // attachments are still distinguishable.
         remove.setAttribute('aria-label', `Remove ${facts.name} (${facts.marker})`);

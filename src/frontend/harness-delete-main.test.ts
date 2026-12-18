@@ -445,6 +445,21 @@ it('offers an accessible delete control beside each row without selecting the ha
     expect(deleteFor('beta').title).toBe(
         'Delete Beta (beta) permanently. Every session it owns is deleted too.'
     );
+    // T5c: the IDLE state draws the @rightless/icons `close` glyph (exact `d` hardcoded; a
+    // redraw in the icon package must fail here) as a decorative svg child — the `×`
+    // character it replaced contributed text, the glyph contributes none, and the
+    // accessible name stays the button's own `aria-label` above. The ARMED state is the
+    // word "Delete?" (pinned further below), not an icon.
+    expect(deleteFor('beta').textContent).toBe('');
+    expect(deleteFor('beta').querySelector('svg.harness-delete-glyph')?.getAttribute('viewBox')).toBe(
+        '0 0 24 24'
+    );
+    expect(deleteFor('beta').querySelector('svg.harness-delete-glyph')?.getAttribute('aria-hidden')).toBe(
+        'true'
+    );
+    expect(deleteFor('beta').querySelector('svg.harness-delete-glyph path')?.getAttribute('d')).toBe(
+        'M6 6l12 12M18 6L6 18'
+    );
 
     // Pressing delete must not move the selection: the first press only arms.
     expect(pressedHarnesses()).toEqual(['alpha']);

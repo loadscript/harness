@@ -357,12 +357,30 @@ import { openAgentDialog } from './ui/agent-dialog';
 import type { AgentApplyResult, AgentConfigurationApply, AgentDialog } from './ui/agent-dialog';
 import { createTextCopyButton, openDialog } from './ui/dialog';
 import type { DialogHandle } from './ui/dialog';
-// The corner info mark of a catalogue row, and its failure twin (./ui/info-icon.ts). Data-only
-// inline SVG, the same construction the dialog's Copy button uses — no icon dependency here.
+// The corner info mark of a catalogue row, and its failure twin (./ui/info-icon.ts). The glyph
+// geometry comes from @rightless/icons through those factories — the same string-layer source
+// the dialog's Copy button and this file's send mark use.
 // R4: `createWarningIcon` is what a row's mark wears while a refused enablement write is
 // outstanding on it — `setToolToggleFailure` (tools) and `setPluginToggleFailure` (plugins) are
 // the two painters that swap the glyph and set `data-toggle='error'` in the same pass.
 import { createInfoIcon, createWarningIcon } from './ui/info-icon';
+// The drawn figures' geometry: @rightless/icons via the SVG STRING layer (`src/components/svg`),
+// deep-imported so the package barrel's React layer never enters this framework-free bundle.
+// Each ICON_* constant is pure inner-SVG markup, mounted with innerHTML inside the shell its
+// painter builds: ICON_PLAY (the send mark, `createSendMark`), ICON_STOP (BOTH stop figures —
+// the session-wide stop-all button and the action's stop state), ICON_CLOSE (the
+// delete/clear cross — the session pill's delete mark and the harness row's idle delete
+// mark; its armed state is the word "Delete?", not an icon), ICON_PLUS (the header
+// new-session button), ICON_SETTINGS (the Plugins catalogue toggle) and ICON_HAMMER (the
+// Tools catalogue toggle).
+import {
+    ICON_CLOSE,
+    ICON_HAMMER,
+    ICON_PLAY,
+    ICON_PLUS,
+    ICON_SETTINGS,
+    ICON_STOP
+} from '@rightless/icons/src/components/svg';
 import {
     composerActionOf,
     composerFieldHeight,
@@ -478,6 +496,29 @@ import type { SessionThreadEntry } from './ui/threads';
 // ---------------------------------------------------------------------------
 // Small DOM helpers
 // ---------------------------------------------------------------------------
+
+// The SVG namespace every drawn figure in this file is built in. Declared HERE (top of
+// the module) because the header controls — the new-session `+` and the Plugins toggle's
+// gear — are built at module scope ABOVE the composer marks that used to own this
+// constant; the send/stop factories below and the pill/harness-delete builders simply
+// share it.
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+// The one drawing routine for this file's simple decorated figures: @rightless/icons
+// markup (`ICON_*` constants) mounted with innerHTML into an SVG-namespace shell.
+// `aria-hidden` + `focusable='false'` keep every mark out of its button's accessible
+// name and the tab order — the same construction as ./ui/dialog.ts and ./ui/info-icon.ts.
+const createGlyph = (content: string, className: string): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', className);
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = content;
+
+    return icon;
+};
 
 const el = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -2735,9 +2776,11 @@ toolsToggle.title = 'Show or hide the tool catalogue';
 // replace the startup pane with "no tools". `paintControls` enables it once boot
 // has reached a selected harness (the same pass that enables the rail actions).
 toolsToggle.disabled = true;
-const toolsGlyph = el('span', 'tools-toggle-icon', '⚒');
-toolsGlyph.setAttribute('aria-hidden', 'true');
-toolsToggle.append(toolsGlyph);
+// T5e: the `⚒` character became the @rightless/icons `hammer` figure (new package
+// definition, T5e batch) — same class as before (the sizing rule in styles.css grew the
+// svg dimensions), and `createGlyph` supplies the aria-hidden/focusable the span carried
+// by hand. The accessible name is the toggle's own `aria-label` ('Tools').
+toolsToggle.append(createGlyph(ICON_HAMMER, 'tools-toggle-icon'));
 
 // T7 (R2): the Plugins toggle sits IMMEDIATELY AFTER the Tools toggle in the same
 // control group (now `harnessTitleTools`, on the harness title row), and is built by exactly
@@ -2764,9 +2807,11 @@ pluginsToggle.title = 'Show the plugin catalogue';
 // `paintControls` enables it once a harness is selected (and `showOffline` disables
 // it again when the server goes away).
 pluginsToggle.disabled = true;
-const pluginsGlyph = el('span', 'plugins-toggle-icon', '⚙');
-pluginsGlyph.setAttribute('aria-hidden', 'true');
-pluginsToggle.append(pluginsGlyph);
+// T5d: the `⚙` character became the @rightless/icons `settings` gear. The class stays on
+// the drawn svg (the stylesheet's `.plugins-toggle-icon` rule keeps pinning it, and the
+// mark follows the button's own `color` through the glyph's `currentColor` strokes);
+// `createGlyph` supplies aria-hidden/focusable, which the span carried by hand.
+pluginsToggle.append(createGlyph(ICON_SETTINGS, 'plugins-toggle-icon'));
 
 // R4 (T4): the status pill is ALSO the entry point to the endpoint/model settings.
 // The pill itself is untouched — it stays the `<span class="status" role="status">`
@@ -3842,11 +3887,16 @@ sessionCycle.addEventListener('click', () => {
 // dialog is closed still reaches a real control. `paintSessionActions()` is the ONLY writer
 // of `disabled`, so the busy contract (a submit in flight / an un-booted catalogue / an
 // archived harness) is one rule for every copy — and a run is deliberately NOT part of it.
-const sessionNew = el('button', 'new-session session-new', '+');
+const sessionNew = el('button', 'new-session session-new');
 sessionNew.type = 'button';
 sessionNew.disabled = true;
 sessionNew.title = 'New session';
 sessionNew.setAttribute('aria-label', 'New session');
+// T5d: the `+` character this icon-only button used to type became the @rightless/icons
+// `plus` glyph — the accessible name is the button's own `aria-label` (set above) and the
+// mark is decoration (`createGlyph` makes it aria-hidden and untabbable). Sized by the
+// `.session-new-glyph` rule in styles.css.
+sessionNew.append(createGlyph(ICON_PLUS, 'session-new-glyph'));
 // Same temporal-dead-zone discipline as the cycler below: `newSession` is a module-level
 // `const` declared far away, so the arrow defers the read to click time. The handler is
 // fire-and-forget: `newSession` is async because it creates the conversation on the server
@@ -4440,15 +4490,12 @@ actionButton.hidden = true;
 // used to paint: flex centering centers a text glyph's EM BOX, and a triangle sits on the
 // baseline with an asymmetric side bearing, so the mark read low and left inside the
 // circle — and the exact offset moved with whichever font the host resolved. A path is
-// font-independent, so the mark sits exactly where it is drawn. The geometry below puts the
-// shape's CENTROID on the box centre: vertices (7.5,4), (7.5,20) and (21,12) average to
-// (12,12) in the 24×24 viewBox, which is the optical correction for a right-pointing
-// triangle — centering a triangle's bounding box leaves its visible mass left of the middle,
-// which is what makes a play glyph look off-centre. Paths, not icon fonts, for the same
-// reason and in the same hand-declared inline `<path>` idiom as ./ui/info-icon.ts and
-// ./ui/dialog.ts `COPY_ICONS`: this package ships no icon library.
-const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
-const SEND_MARK_PATH = 'M7.5 4v16L21 12z';
+// font-independent, so the mark sits exactly where it is drawn. The geometry is the
+// @rightless/icons `play` glyph (ICON_PLAY, 24×24 viewBox) — the repo's single icon source,
+// deep-imported string layer (see the import above), in the same shell-plus-innerHTML
+// construction as ./ui/info-icon.ts and ./ui/dialog.ts. The shared SVG_NAMESPACE and the
+// `createGlyph` routine live at the top of the module (the header controls need them
+// first); this factory keeps its own body because the play mark is FILLED (see the CSS).
 
 const createSendMark = (): SVGSVGElement => {
     const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
@@ -4459,11 +4506,7 @@ const createSendMark = (): SVGSVGElement => {
     // not join the tab order or be read as a second figure inside the control.
     icon.setAttribute('aria-hidden', 'true');
     icon.setAttribute('focusable', 'false');
-
-    const path = document.createElementNS(SVG_NAMESPACE, 'path');
-
-    path.setAttribute('d', SEND_MARK_PATH);
-    icon.append(path);
+    icon.innerHTML = ICON_PLAY;
 
     return icon;
 };
@@ -4473,6 +4516,28 @@ const createSendMark = (): SVGSVGElement => {
 // per paint would churn the DOM for nothing.
 const sendMark = createSendMark();
 
+// The stop figure, same ONE-node discipline as `sendMark` (`setComposerGlyph` swaps the two).
+// The @rightless/icons `stop` glyph (ICON_STOP, a 24×24 outlined square) replaces the `×`
+// character this state used to type: STOP semantics — the aria-label set in the same paint
+// says "Stop the running task". A separate class from `.composer-action-glyph` because that
+// rule describes the FILLED play triangle; the square is stroke-only (the glyph's own
+// per-element `fill="none"` paints it) and only needs the figure sizing.
+const createStopMark = (): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', 'composer-action-stop-glyph');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    // Decoration: the accessible name is the button's own `aria-label`, and the mark must
+    // not join the tab order or be read as a second figure inside the control.
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = ICON_STOP;
+
+    return icon;
+};
+
+const stopMark = createStopMark();
+
 // SESSION-WIDE stop-all (R5/R7), separate from the submit action on purpose: with
 // independent threads running, "stop everything" must stay reachable while the
 // reader has a draft in the field. It is painted only when the inline action is not
@@ -4481,7 +4546,19 @@ const sendMark = createSendMark();
 const stopAllButton = el('button', 'composer-stop');
 stopAllButton.type = 'button';
 stopAllButton.hidden = true;
-stopAllButton.textContent = '×';
+// The stop-all figure: the @rightless/icons `stop` glyph (ICON_STOP, a 24×24 outlined square)
+// in the same shell-plus-innerHTML construction as the send mark above. STOP semantics, not
+// dismiss: the button halts running and queued work — its own aria-label/title have always
+// said exactly that — so the square (the media convention for stop) replaces the `×`
+// character, which only ever read as cancel. The accessible name is the button's own
+// `aria-label`; the mark is decoration (aria-hidden, out of the tab order).
+const stopAllMark = document.createElementNS(SVG_NAMESPACE, 'svg');
+stopAllMark.setAttribute('class', 'composer-stop-glyph');
+stopAllMark.setAttribute('viewBox', '0 0 24 24');
+stopAllMark.setAttribute('aria-hidden', 'true');
+stopAllMark.setAttribute('focusable', 'false');
+stopAllMark.innerHTML = ICON_STOP;
+stopAllButton.append(stopAllMark);
 stopAllButton.setAttribute('aria-label', 'Stop all tasks');
 stopAllButton.title = 'Stop all running and queued tasks';
 
@@ -4491,7 +4568,7 @@ stopAllButton.title = 'Stop all running and queued tasks';
 // row:
 //
 //     ┌ New thread ────────────────────────────────────┐
-//     │ [ RR ]  textarea .................... [×] [▶] │
+//     │ [ RR ]  textarea .................... [■] [▶] │
 //     └───────────────────────────────────────────────┘
 //
 // The controls are FLOW children (not absolutely positioned), so they can never
@@ -5465,16 +5542,18 @@ const paintComposerTarget = (): void => {
 
 // The single action's decoration, swapped in the SAME pass as `data-action`, `type` and
 // the accessible name, so no frame can show a stop tooltip behind a play mark: the drawn
-// triangle for submit/none, the `×` character for stop. The cross needs no optical
-// correction — it is symmetric about the box centre — and it is the ONLY figure the stop
-// state paints, because `composerStopOf` keeps the session-wide stop-all `×` out of the
-// corner whenever this control is already a stop.
+// triangle for submit/none, the drawn @rightless/icons stop square for stop (T5b: the `×`
+// character it replaced was typed text; the square is the media convention for STOP, and it
+// needs no optical correction either — it is symmetric about the box centre). It is the ONLY
+// figure the stop state paints, because `composerStopOf` keeps the session-wide stop-all
+// square out of the corner whenever this control is already a stop.
 //
-// Guarded by a comparison because `paintComposer` runs on EVERY keystroke: an unguarded
-// write would re-create the child node for a figure that never changes while the state is.
+// Guarded by a node-identity comparison because `paintComposer` runs on EVERY keystroke: an
+// unguarded write would re-mount a child for a figure that never changes while the state is
+// (the same guard shape both branches now share).
 const setComposerGlyph = (action: 'submit' | 'stop'): void => {
     if (action === 'stop') {
-        if (actionButton.textContent !== '×') actionButton.textContent = '×';
+        if (actionButton.firstChild !== stopMark) actionButton.replaceChildren(stopMark);
 
         return;
     }
@@ -5493,7 +5572,7 @@ const paintComposer = (): void => {
     actionButton.hidden = action === 'none';
 
     // Stop-all (R5/R7): visible while work is pending UNLESS the inline action is
-    // already the stop `×` (empty field). Typing while threads run therefore swaps to
+    // already the stop square (empty field). Typing while threads run therefore swaps to
     // submit + a separate stop, instead of hiding the only cancellation control.
     const showStop = composerStopOf(action, pending);
     stopAllButton.hidden = !showStop;
@@ -7485,6 +7564,24 @@ const deleteHarnessRow = async (name: string): Promise<void> => {
     setStatus('idle', deleted ? `deleted ${name}` : `${name} was already gone`);
 };
 
+// The idle delete figure: @rightless/icons `close` markup in the same decorative
+// shell-plus-innerHTML construction as the send/stop marks — DISMISS/CLEAR semantics on a
+// destructive control. aria-hidden and focusable=false keep it out of the button's
+// accessible name and the tab order; sized by the `.harness-delete-glyph` rule in
+// styles.css. The ARMED state is the word "Delete?" (a confirmation label, not an icon),
+// so only the idle state draws. One fresh node per built row.
+const createHarnessDeleteGlyph = (): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', 'harness-delete-glyph');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = ICON_CLOSE;
+
+    return icon;
+};
+
 const buildHarnesses = (): void => {
     harnessList.replaceChildren();
     harnessButtons.clear();
@@ -7531,7 +7628,10 @@ const buildHarnesses = (): void => {
         remove.type = 'button';
         remove.dataset.harness = descriptor.name;
         const armed = armedHarness === descriptor.name;
-        remove.textContent = armed ? 'Delete?' : '×';
+        // Idle draws the @rightless/icons `close` glyph; ARMED swaps in the word
+        // "Delete?" — a confirmation label, not an icon, so it stays text.
+        if (armed) remove.textContent = 'Delete?';
+        else remove.append(createHarnessDeleteGlyph());
         remove.setAttribute(
             'aria-label',
             armed ? `Confirm delete harness ${descriptor.name}` : `Delete harness ${descriptor.name}`
@@ -13307,7 +13407,19 @@ const createSessionPill = (session: SessionRecord, archived: boolean): HTMLEleme
     const remove = el('button', 'session-pill-delete');
     remove.type = 'button';
     remove.dataset.sessionId = session.id;
-    remove.textContent = '\u00d7';
+    // The delete figure: the @rightless/icons `close` glyph (ICON_CLOSE, two diagonal
+    // strokes) in the shell-plus-innerHTML construction the rest of the app uses — the `×`
+    // character it replaced was font-sized and font-dependent. DISMISS/CLEAR semantics (a
+    // delete control, not a stop), so this is the cross, not the square. Built per pill (not
+    // a shared module node): every pill owns its own button, and the accessible name stays
+    // on the button's `aria-label` while the mark is decoration (aria-hidden).
+    const mark = document.createElementNS(SVG_NAMESPACE, 'svg');
+    mark.setAttribute('class', 'session-pill-delete-glyph');
+    mark.setAttribute('viewBox', '0 0 24 24');
+    mark.setAttribute('aria-hidden', 'true');
+    mark.setAttribute('focusable', 'false');
+    mark.innerHTML = ICON_CLOSE;
+    remove.append(mark);
     // T1/R1 kept: one click, one DELETE, and the control's own name/tooltip carry the
     // whole permanence warning now that no confirmation surface exists.
     remove.setAttribute('aria-label', `Delete session ${shortId(session.id)}`);

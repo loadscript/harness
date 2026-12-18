@@ -248,7 +248,15 @@ summary::-webkit-details-marker {
     outline-offset: 2px;
 }
 
+/* T5e: the figure is now the @rightless/icons `hammer` drawn as an svg carrying THIS class
+   (main.ts `createGlyph`) — the font-size/line-height stay for symmetry with the
+   `.plugins-toggle-icon` rule below, and the sizing the `⚒` character used to take from
+   the font comes from the width/height here (the dialog-close precedent). Stroke-only:
+   the glyph's own per-element presentation attributes paint it. */
 .tools-toggle-icon {
+    display: block;
+    width: 15px;
+    height: 15px;
     font-size: 15px;
     line-height: 1;
 }
@@ -297,7 +305,15 @@ summary::-webkit-details-marker {
     outline-offset: 2px;
 }
 
+/* T5d: the figure is now the @rightless/icons `settings` gear drawn as an svg carrying THIS
+   class (main.ts `createGlyph`) — the font-size/line-height stay (compact-ui.test.ts pins
+   the block's `font-size: 15px`), and the sizing the `⚙` character used to take from the
+   font comes from the width/height here (the dialog-close precedent). Stroke-only: the
+   glyph's own per-element presentation attributes paint it. */
 .plugins-toggle-icon {
+    display: block;
+    width: 15px;
+    height: 15px;
     font-size: 15px;
     line-height: 1;
 }
@@ -743,6 +759,17 @@ body.is-resizing-rail {
     color: var(--text);
 }
 
+/* The idle delete figure main.ts draws (`createHarnessDeleteGlyph`: the @rightless/icons
+   `close` markup), which replaces the `×` character the button used to type — the character
+   took its size from the button's 12px mono font, the drawn cross from THIS rule (the
+   dialog-close precedent). The ARMED state is the word "Delete?" and keeps the font sizing.
+   Stroke-only: the glyph's per-element presentation attributes paint it. */
+.harness-delete-glyph {
+    display: block;
+    width: 13px;
+    height: 13px;
+}
+
 .harness-title {
     font-weight: 600;
 }
@@ -844,12 +871,25 @@ body.is-resizing-rail {
 }
 
 .chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 0 4px;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--muted);
     cursor: pointer;
+}
+
+/* The remove figure ui/create-harness.ts draws (`createRemoveGlyph`: @rightless/icons
+   `close`), which replaces the `×` character the button used to type — the character took
+   its size from the chip's 11px mono font, the drawn cross from THIS rule (the
+   dialog-close precedent). Stroke-only: per-element presentation attributes paint it. */
+.chip-remove-glyph {
+    display: block;
+    width: 11px;
+    height: 11px;
 }
 
 .chip-remove:hover {
@@ -870,6 +910,9 @@ body.is-resizing-rail {
 }
 
 .chip-rank-step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 16px;
     height: 16px;
     padding: 0;
@@ -881,6 +924,16 @@ body.is-resizing-rail {
     font-size: 10px;
     line-height: 1;
     cursor: pointer;
+}
+
+/* T5d: the `−`/`+` figures ui/create-harness.ts draws (`createGlyphMark(ICON_MINUS/
+   ICON_PLUS, …)`), which replace the characters the buttons used to type — the characters
+   took their size from the 10px mono font, the drawn figures from THIS rule (font-matched;
+   the dialog-close precedent). Stroke-only: per-element presentation attributes paint it. */
+.chip-rank-step-glyph {
+    display: block;
+    width: 10px;
+    height: 10px;
 }
 
 .chip-rank-step:hover:not(:disabled) {
@@ -2204,7 +2257,7 @@ body.is-resizing-rail {
            .session-pill-select      opens the conversation
              .session-pill-id        the FIRST EIGHT CHARACTERS only
            .session-pill-delete      one click = one DELETE
-       .new-session                  kept: the historical selector and busy state (a `+`)
+       .new-session                  kept: the historical selector and busy state (a drawn `+`)
    T9 removed the manual Refresh control; the automatic directory re-read
    (`refreshSessions()` in main.ts) is untouched.
    The strip wraps instead of scrolling: horizontal overflow here would push the composer
@@ -2361,6 +2414,17 @@ body.is-resizing-rail {
     cursor: not-allowed;
 }
 
+/* The delete mark main.ts draws (the @rightless/icons `close` glyph), which replaces the `×`
+   text glyph the button used to type: the character took its size from the button's 13px
+   font, the drawn cross from THIS rule (the dialog-close precedent). 14px keeps the same
+   optical footprint the character had — the glyph's ink is the 12/24 unit square plus its
+   per-element stroke — centred by the button's flex rules. */
+.session-pill-delete-glyph {
+    display: block;
+    width: 14px;
+    height: 14px;
+}
+
 /* No conversation to offer. Short on purpose: it sits under the title, where the old rail
    sentence ("Locked to <harness>") had room to explain the scoping rule. */
 .session-pills-empty {
@@ -2467,6 +2531,17 @@ body.is-resizing-rail {
 .session-new:hover:not(:disabled) {
     border-color: var(--accent);
     color: var(--accent);
+}
+
+/* T5d: the `+` figure main.ts draws (`createGlyph(ICON_PLUS, …)`), which replaces the
+   character the button used to type — the character took its size from the 11px mono font,
+   the drawn plus from THIS rule (the dialog-close precedent; +1px keeps the thin strokes
+   legible). The button's own flex rules centre it. Stroke-only: per-element presentation
+   attributes paint it. */
+.session-new-glyph {
+    display: block;
+    width: 12px;
+    height: 12px;
 }
 
 /* Both controls lock for states the painter knows about: switching is refused only while a
@@ -2716,8 +2791,15 @@ body.is-resizing-rail {
     font-size: 10.5px;
 }
 
+/* T5d: the element carrying this class is now the drawn @rightless/icons `chevronDown`
+   svg (ui/agents.ts), not the `▾` character — the rotate rule below keeps working on it
+   (CSS transform on an svg element), and the sizing the character took from the 10px font
+   comes from the width/height here. 12px keeps the chevron's short ink close to the
+   character's footprint. Stroke-only: per-element presentation attributes paint it. */
 .agent-summary-icon {
     flex: 0 0 auto;
+    width: 12px;
+    height: 12px;
     font-size: 10px;
     line-height: 1;
     transition: transform 120ms ease;
@@ -2877,6 +2959,9 @@ body.is-resizing-rail {
 }
 
 .agent-rank-step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
     width: 18px;
     height: 18px;
@@ -2889,6 +2974,16 @@ body.is-resizing-rail {
     font-size: 11px;
     line-height: 1;
     cursor: pointer;
+}
+
+/* T5d: the `−`/`+` figures ui/agents.ts draws (`createGlyphMark(ICON_MINUS/ICON_PLUS, …)`),
+   which replace the characters the buttons used to type — the characters took their size
+   from the 11px mono font, the drawn figures from THIS rule (font-matched; the
+   dialog-close precedent). Stroke-only: per-element presentation attributes paint it. */
+.agent-rank-step-glyph {
+    display: block;
+    width: 11px;
+    height: 11px;
 }
 
 .agent-rank-step:hover:not(:disabled) {
@@ -2967,6 +3062,9 @@ body.is-resizing-rail {
 }
 
 .agent-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 0 6px;
     border: 0;
     border-radius: 0 10px 0 0;
@@ -2975,6 +3073,16 @@ body.is-resizing-rail {
     font-size: 12px;
     line-height: 1;
     cursor: pointer;
+}
+
+/* The remove figure ui/agents.ts draws (`createRemoveGlyph`: @rightless/icons `close`),
+   which replaces the `×` character the button used to type — the character took its size
+   from the 12px font, the drawn cross from THIS rule (the dialog-close precedent).
+   Stroke-only: per-element presentation attributes paint it. */
+.agent-remove-glyph {
+    display: block;
+    width: 13px;
+    height: 13px;
 }
 
 .agent-remove:hover:not(:disabled) {
@@ -3138,6 +3246,9 @@ body.is-resizing-rail {
 }
 
 .agent-add {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: 0 0 auto;
     width: 36px;
     border: 1px dashed var(--border-strong);
@@ -3146,6 +3257,16 @@ body.is-resizing-rail {
     color: var(--muted);
     font-size: 16px;
     cursor: pointer;
+}
+
+/* T5d: the `+` figure ui/agents.ts draws (`createGlyphMark(ICON_PLUS, …)`), which replaces
+   the character the button used to type — the character took its size from the 16px font,
+   the drawn plus from THIS rule (font-matched; the dialog-close precedent). Stroke-only:
+   per-element presentation attributes paint it. */
+.agent-add-glyph {
+    display: block;
+    width: 16px;
+    height: 16px;
 }
 
 .agent-add:hover:not(:disabled) {
@@ -4593,6 +4714,17 @@ body.is-resizing-rail {
     font-family: var(--mono);
     font-size: 12px;
     line-height: 1;
+}
+
+/* T5d: the Resume control's glyph node is now the drawn @rightless/icons `play` svg
+   (ui/turns.ts) CARRYING the `action-glyph` class — the display swap above/below (and the
+   phone media rule) apply to it untouched, and the sizing the `▶` character took from the
+   shared 12px font comes from here (font-matched; the dialog-close precedent). The Delete
+   (`X`) / Stop (`■`) / Transcript (`{}`) figures are still text spans and ignore this rule.
+   Stroke-only: per-element presentation attributes paint it. */
+svg.action-glyph {
+    width: 12px;
+    height: 12px;
 }
 
 /* T26: the header's right-edge CONTROL slot is GONE. `.tile-header-action`,
@@ -6814,6 +6946,9 @@ body.is-resizing-rail {
 /* A plain 18px thumb-sized button: real focus ring, no nested interactive parent
    (the chip itself is a div, never a button). */
 .attachment-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 18px;
     height: 18px;
     padding: 0;
@@ -6824,6 +6959,16 @@ body.is-resizing-rail {
     font-size: 13px;
     line-height: 1;
     cursor: pointer;
+}
+
+/* The remove figure ui/attachments.ts draws (`createRemoveGlyph`: @rightless/icons
+   `close`), which replaces the `×` character the button used to type — the character took
+   its size from the 13px font, the drawn cross from THIS rule (the dialog-close
+   precedent). Stroke-only: per-element presentation attributes paint it. */
+.attachment-remove-glyph {
+    display: block;
+    width: 14px;
+    height: 14px;
 }
 
 .attachment-remove:hover:not(:disabled) {
@@ -7215,6 +7360,9 @@ body.is-resizing-rail {
 /* Real button inside a non-editable chip: no nested interactive parent, visible
    focus ring, and pointer clicks never place a caret inside the chip. */
 .composer-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 14px;
     height: 14px;
     padding: 0;
@@ -7226,6 +7374,16 @@ body.is-resizing-rail {
     font-size: 11px;
     line-height: 1;
     cursor: pointer;
+}
+
+/* The remove figure ui/editor.ts draws (`createRemoveGlyph`: @rightless/icons `close`),
+   which replaces the `×` character the button used to type — the character took its size
+   from the 11px font, the drawn cross from THIS rule (the dialog-close precedent).
+   Stroke-only: per-element presentation attributes paint it. */
+.composer-chip-remove-glyph {
+    display: block;
+    width: 11px;
+    height: 11px;
 }
 
 .composer-chip-remove:hover:not(:disabled) {
@@ -7349,7 +7507,9 @@ body.is-resizing-rail {
    at 28px the mark inside it read as a speck. 32 is the number this sheet already
    treats as one control line — the text column's line box and the agent pill are both
    32 — so the bigger circle costs the composer NO extra height (see
-   `.composer-controls`' padding). The `font-size` now only sizes the stop state's `×`. */
+   `.composer-controls`' padding). Both states paint DRAWN figures now
+   (`.composer-action-glyph` and `.composer-action-stop-glyph`), so the `font-size` no
+   longer sizes any glyph. */
 .composer-action {
     display: inline-flex;
     align-items: center;
@@ -7386,6 +7546,18 @@ body.is-resizing-rail {
     stroke: currentColor;
     stroke-width: 1.5;
     stroke-linejoin: round;
+}
+
+/* The stop square main.ts draws (`createStopMark`), which replaces the `×` text glyph the
+   stop state used to type. Same 20px figure box as the play mark — the two figures share one
+   circle, so a size difference between them would read as a mistake. Stroke-only: the
+   @rightless/icons glyph carries its OWN per-element presentation attributes
+   (fill="none", stroke-width="2"), so nothing is restated here — only the sizing the old
+   font-size used to provide. */
+.composer-action-stop-glyph {
+    display: block;
+    width: 20px;
+    height: 20px;
 }
 
 /* `hidden` must win over the flex display above (the button is removed from the
@@ -8470,6 +8642,16 @@ body.is-resizing-rail {
 .composer-stop:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+}
+
+/* The stop-all square main.ts draws (the @rightless/icons `stop` glyph), which replaces the
+   `×` text glyph the button used to type — the same 20px figure box as the send mark, so the
+   two circles that share a corner carry marks of one size. Stroke-only: the glyph's own
+   per-element presentation attributes paint it; only the sizing is restated here. */
+.composer-stop-glyph {
+    display: block;
+    width: 20px;
+    height: 20px;
 }
 
 /* The old `.composer.has-stop` right-gutter reservation is gone: stop/send are flow

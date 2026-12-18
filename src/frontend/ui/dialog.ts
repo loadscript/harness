@@ -89,6 +89,13 @@
 //   - src/frontend/ui/dialog.css        `.dialog-*` rules
 //   - src/frontend/ui/dialog.test.ts    behavioural + stylesheet contract
 
+// The glyph geometry comes from @rightless/icons — the repo's single icon source — through
+// its SVG STRING layer (`src/components/svg`), deep-imported so the package barrel's React
+// layer never enters this framework-free bundle. The `ICON_*` constants are pure inner-SVG
+// markup; every glyph below mounts them inside a shell this module builds (the module still
+// never parses an HTML document — the parsed markup is icon-package data).
+import { ICON_CHECK, ICON_CLOSE, ICON_COPY, ICON_WARNING } from '@rightless/icons/src/components/svg';
+
 // ---------------------------------------------------------------------------
 // Public contract
 // ---------------------------------------------------------------------------
@@ -205,9 +212,6 @@ export const DIALOG_BODY_FILL_CLASS = 'dialog-body--fill';
 const bodyClassOf = (extra: string | undefined): string =>
     typeof extra === 'string' && /^[\w-]+$/.test(extra) ? `${BODY_CLASS} ${extra}` : BODY_CLASS;
 
-// Close glyph is escaped so the source file stays ASCII-safe (the repo has had
-// encoding issues) and the test can assert the exact character.
-const CLOSE_GLYPH = '\u00d7';
 const CLOSE_LABEL = 'Close';
 
 // Copy feedback is TEXT in an aria-live child of the button plus a state-driven ICON,
@@ -225,19 +229,34 @@ const COPY_TITLE = 'Copy the dialog contents to the clipboard';
 const COPY_SUCCESS_TITLE = 'Copied to the clipboard';
 const COPY_FAILURE_TITLE = 'Copy failed — the clipboard was not available';
 
-// T1/R3: the button carries an inline SVG (stroke) glyph per state — two sheets for
-// "copy", a tick for success, an exclamation for failure. Paths, not fonts: an icon
-// font or an emoji would render inconsistently (and the repo keeps source ASCII-only).
-// `aria-hidden` on the <svg> keeps the button's accessible name equal to COPY_ARIA_LABEL.
+// T1/R3: the button carries an inline SVG (stroke) glyph per state — the @rightless/icons
+// "copy" sheets, a "check" tick for success, a "warning" triangle for failure. Glyphs, not
+// fonts: an icon font or an emoji would render inconsistently. The constants are the icon
+// package's raw inner markup (string layer), mounted with innerHTML inside the shell
+// `createCopyIcon` builds; `aria-hidden` on the <svg> keeps the button's accessible name
+// equal to COPY_ARIA_LABEL.
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
-const COPY_ICONS: Record<'idle' | 'success' | 'error', string> = {
-    // Back sheet + front sheet (the conventional copy mark).
-    idle: 'M9 9.5h9.5v9.5H9z M15 5H5.5v9.5',
-    // Tick.
-    success: 'M4.5 12.5l4.5 4.5 10.5-10.5',
-    // Exclamation: the stem plus its dot.
-    error: 'M12 4.5v10.5 M12 18.6v0.9'
+const COPY_GLYPHS: Record<'idle' | 'success' | 'error', string> = {
+    idle: ICON_COPY,
+    success: ICON_CHECK,
+    error: ICON_WARNING
+};
+
+// The close mark: the @rightless/icons `close` glyph (two diagonal strokes) in the same
+// decorative shell the copy glyph uses — the button owns the accessible name (CLOSE_LABEL),
+// so the mark contributes nothing to it and never takes a focus order of its own. Sized by
+// the `.dialog-close svg` rule in ./dialog.css (the text glyph it replaced was sized by the
+// button's font-size).
+const createCloseGlyph = (): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = ICON_CLOSE;
+
+    return icon;
 };
 
 // The announced word for each state. Idle is EMPTY on purpose: the button already
@@ -434,11 +453,10 @@ const createCopyIcon = (): SVGSVGElement => {
     // announced a second time, and it must never take a focus order of its own.
     icon.setAttribute('aria-hidden', 'true');
     icon.setAttribute('focusable', 'false');
-
-    const path = document.createElementNS(SVG_NAMESPACE, 'path');
-    path.setAttribute('fill', 'none');
-    path.setAttribute('d', COPY_ICONS.idle);
-    icon.append(path);
+    // Idle content, mounted from the icon package's raw markup; `paintCopyState` swaps the
+    // CONTENT (not the shell) on every state change, so the class/aria contract above is
+    // written exactly once.
+    icon.innerHTML = COPY_GLYPHS.idle;
 
     return icon;
 };
@@ -474,8 +492,11 @@ const paintCopyState = (
     state: 'idle' | 'success' | 'error',
     titles: CopyTitles = DIALOG_COPY_TITLES
 ): void => {
-    const path = button.querySelector('svg.dialog-copy-icon > path');
-    if (path !== null) path.setAttribute('d', COPY_ICONS[state]);
+    // State repaint swaps the glyph CONTENT inside the stable shell (the shell's class and
+    // aria attributes are the contract the sheet and the tests hang on; the geometry is the
+    // icon package's).
+    const icon = button.querySelector('svg.dialog-copy-icon');
+    if (icon !== null) icon.innerHTML = COPY_GLYPHS[state];
 
     const feedback = button.querySelector<HTMLElement>('.dialog-copy-feedback');
     if (feedback !== null) feedback.textContent = COPY_FEEDBACK[state];
@@ -911,7 +932,9 @@ export const createDialogHost = (parent?: HTMLElement): DialogHost => {
                           button.type = 'button';
                           button.className = CLOSE_CLASS;
                           button.setAttribute('aria-label', CLOSE_LABEL);
-                          button.textContent = CLOSE_GLYPH;
+                          // The @rightless/icons `close` glyph, not a text character: a drawn
+                          // mark is font-independent, so the × sits exactly where it is drawn.
+                          button.append(createCloseGlyph());
                           return button;
                       })();
 

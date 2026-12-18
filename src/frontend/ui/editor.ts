@@ -32,6 +32,28 @@
 
 import { insertAttachmentMarkers, removeAttachmentMarker } from './attachments';
 import type { TextSelection } from './attachments';
+// The composer chip's remove figure: @rightless/icons `close` via the SVG STRING layer
+// (`src/components/svg`), deep-imported so the package barrel's React layer never enters
+// this framework-free bundle. Pure inner-SVG markup, mounted with innerHTML into the
+// decorative shell `createRemoveGlyph` builds (same construction as ./dialog.ts).
+import { ICON_CLOSE } from '@rightless/icons/src/components/svg';
+
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+// One fresh decorative node per chip: every chip owns its remove button. aria-hidden and
+// focusable=false keep the mark out of the button's accessible name and the tab order;
+// sized by the `.composer-chip-remove-glyph` rule in styles.css.
+const createRemoveGlyph = (): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', 'composer-chip-remove-glyph');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = ICON_CLOSE;
+
+    return icon;
+};
 
 // One atomic inline chip. `kind` is stored as `data-chip`; `id` is the stable
 // identity for removal/state; `label` is BOTH the visible text and the serialized
@@ -382,7 +404,10 @@ const createChipElement = (chip: InlineChip): HTMLElement => {
         remove.className = 'composer-chip-remove';
         remove.dataset.chipRemove = chip.id;
         remove.setAttribute('aria-label', `Remove ${chip.data?.attachmentName ?? chip.label}`);
-        remove.textContent = '×';
+        // The @rightless/icons `close` glyph replaces the `×` text glyph: DISMISS/CLEAR
+        // semantics on a per-chip remove, same shell-plus-innerHTML construction as
+        // ./dialog.ts.
+        remove.append(createRemoveGlyph());
         element.append(remove);
     } else {
         element.textContent = chip.label;

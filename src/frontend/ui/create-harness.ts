@@ -23,6 +23,12 @@ import type { AgentDescriptor, CreateHarnessRequest } from '../../server/protoco
 import { HIGHEST_RANK, LOWEST_RANK, rankLabelOf, stepRank } from '../contract';
 import { openDialog } from './dialog';
 import type { DialogHandle } from './dialog';
+// The panel's drawn figures: @rightless/icons via the SVG STRING layer (`src/components/svg`),
+// deep-imported so the package barrel's React layer never enters this framework-free bundle.
+// Each constant is pure inner-SVG markup mounted with innerHTML into the decorative shell
+// `createGlyphMark` builds (same construction as ./dialog.ts): `close` on the chip remove,
+// `minus`/`plus` on the chip rank stepper.
+import { ICON_CLOSE, ICON_MINUS, ICON_PLUS } from '@rightless/icons/src/components/svg';
 
 export type CreateHarnessOptions = {
     // Read on every open so a later bootstrap/refresh is reflected.
@@ -50,6 +56,24 @@ const el = <K extends keyof HTMLElementTagNameMap>(
     if (className !== undefined) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+};
+
+// The one drawing routine for this file's decorated figures: @rightless/icons markup in an
+// SVG-namespace shell — aria-hidden and focusable=false keep every mark out of its
+// control's accessible name and the tab order. One fresh node per use. Sized by the
+// `*-glyph` rules in styles.css (the characters they replaced were font-sized).
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+
+const createGlyphMark = (content: string, className: string): SVGSVGElement => {
+    const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
+
+    icon.setAttribute('class', className);
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.setAttribute('focusable', 'false');
+    icon.innerHTML = content;
+
+    return icon;
 };
 
 // The ONE visible label for a preset agent: its single-word display title (R5).
@@ -179,8 +203,12 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
         const next = stepRank(rankFor(name), -1);
         const prev = stepRank(rankFor(name), 1);
 
-        const raise = el('button', 'chip-rank-step chip-rank-raise', '−');
+        // T5d: the `−`/`+` characters became the @rightless/icons `minus`/`plus` glyphs —
+        // same visual mapping as before, and the accessible names below still say exactly
+        // what each press does.
+        const raise = el('button', 'chip-rank-step chip-rank-raise');
         raise.type = 'button';
+        raise.append(createGlyphMark(ICON_MINUS, 'chip-rank-step-glyph'));
         raise.setAttribute('aria-label', `Raise ${titleFor(name)} to ${rankLabelOf(next)}`);
         raise.title =
             rankFor(name) === HIGHEST_RANK
@@ -193,8 +221,9 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
             renderChosen();
         });
 
-        const lower = el('button', 'chip-rank-step chip-rank-lower', '+');
+        const lower = el('button', 'chip-rank-step chip-rank-lower');
         lower.type = 'button';
+        lower.append(createGlyphMark(ICON_PLUS, 'chip-rank-step-glyph'));
         lower.setAttribute('aria-label', `Lower ${titleFor(name)} to ${rankLabelOf(prev)}`);
         lower.title =
             rankFor(name) === LOWEST_RANK
@@ -241,8 +270,12 @@ export const createCreateHarnessPanel = (options: CreateHarnessOptions): CreateH
             // team by the entry select, which is the same single choice that put it
             // there.
             if (name !== entry) {
-                const remove = el('button', 'chip-remove', '×');
+                const remove = el('button', 'chip-remove');
                 remove.type = 'button';
+                // The @rightless/icons `close` glyph replaces the `×` text glyph:
+                // DISMISS/CLEAR semantics on a per-chip remove, same
+                // shell-plus-innerHTML construction as ./dialog.ts.
+                remove.append(createGlyphMark(ICON_CLOSE, 'chip-remove-glyph'));
                 remove.setAttribute('aria-label', `Remove ${title} from the new harness`);
                 remove.disabled = submitting;
                 remove.addEventListener('click', () => {

@@ -126,7 +126,7 @@
 //     `.plugins-tab-status` line stays in the footer strip empty and hidden and the pane says
 //     nothing. A REFUSED switch marks the ROW: that row's corner button carries
 //     `data-toggle="error"`, swaps its glyph to the warning mark (`ui/info-icon.ts`,
-//     `WARNING_ICON_PATH`), and folds the server's sentence into its accessible name and `title`
+//     @rightless/icons `warning` geometry), and folds the server's sentence into its accessible name and `title`
 //     (`Details for <title> · switch failed: <server sentence>`). The topbar pill keeps the full
 //     sentence in its `title` and its live-region child. The figure clears when that row's NEXT
 //     attempt starts and when the list is rebuilt, and it never sits on a row that later succeeded;
@@ -156,10 +156,14 @@ import { sessionToolPage, sessionToolRow } from './session-config-test-support';
 // stream" signal: it drops the adapter's memoized GET answers, which is what makes a
 // Retry/reload actually reach the fixture instead of re-reading the cached answer.
 import { bumpFixtureEpoch, viewAwareFetch } from './view-test-support';
-// The two glyphs a row's corner mark can wear (./ui/info-icon.ts). R4's contract is stated as
-// DATA: the resting mark is the info glyph, the refusal mark is the warning glyph, and the test
-// reads the `d` that is ACTUALLY mounted rather than trusting a class name the sheet alone paints.
-import { INFO_ICON_PATH, WARNING_ICON_PATH } from './ui/info-icon';
+// The two glyphs a row's corner mark can wear (./ui/info-icon.ts — @rightless/icons geometry,
+// mounted through its string layer). R4's contract is stated as DATA: the resting mark is the
+// info glyph, the refusal mark is the warning glyph, and the test reads the `d` that is ACTUALLY
+// mounted rather than trusting a class name the sheet alone paints. The discriminators are the
+// FIRST <path> each glyph mounts (info's ring is a <circle>, so its first path is the stem);
+// hardcoded from the icon package's definitions.
+const INFO_GLYPH_D = 'M12 16v-4';
+const WARNING_GLYPH_D = 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z';
 
 const defaults = { baseURL: 'http://provider/v1', model: 'm1', hasApiKey: false };
 
@@ -882,7 +886,7 @@ const pluginInfo = (name: string): HTMLButtonElement =>
 // the contract — `data-toggle='error'` with the info path still mounted, or a warning path with no
 // hook, is a mark whose shape and colour disagree, and the sheet paints only the hook.
 const markState = (control: HTMLButtonElement): string =>
-    `${control.dataset.toggle ?? 'idle'}:${control.querySelector('path')?.getAttribute('d') === WARNING_ICON_PATH ? 'warning' : 'info'}`;
+    `${control.dataset.toggle ?? 'idle'}:${control.querySelector('path')?.getAttribute('d') === WARNING_GLYPH_D ? 'warning' : 'info'}`;
 
 // The mark's accessible name and its tooltip, stated together: this UI's standing rule is that a
 // `title` is never the only signal, so the two carry the SAME words — in the failure state, the
@@ -1017,8 +1021,21 @@ it('places the Plugins toggle immediately after the Tools toggle with the same c
     expect(toggle.getAttribute('aria-controls')).toBe('harness-stage');
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     expect(toggle.title).toBe('Show the plugin catalogue');
-    expect(toggle.textContent).toBe('⚙');
-    expect(toggle.querySelector('[aria-hidden="true"]')?.textContent).toBe('⚙');
+    // T5d: the gear is the drawn @rightless/icons `settings` figure (exact geometry
+    // hardcoded; a redraw in the icon package must fail here) — no text node, and the mark
+    // stays aria-hidden decoration out of the tab order. happy-dom serializes svg children
+    // as `<path ...></path>` / `<circle ...></circle>`, hence the element-level pins.
+    expect(toggle.textContent).toBe('');
+    const gear = toggle.querySelector('svg.plugins-toggle-icon');
+    expect(gear?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(gear?.getAttribute('aria-hidden')).toBe('true');
+    expect(gear?.getAttribute('focusable')).toBe('false');
+    expect(gear?.querySelector('path')?.getAttribute('d')).toBe(
+        'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z'
+    );
+    expect(gear?.querySelector('circle')?.getAttribute('cx')).toBe('12');
+    expect(gear?.querySelector('circle')?.getAttribute('cy')).toBe('12');
+    expect(gear?.querySelector('circle')?.getAttribute('r')).toBe('3');
     expect(byClass('.stage', 'div').id).toBe('harness-stage');
 
     // Boot reached a selected harness, so both catalogue controls are usable — and the
@@ -1453,7 +1470,7 @@ it('marks a refused switch on that row\u2019s corner mark and leaves the row exa
     // `.plugin-tab-info[data-toggle='error']`). Shape AND hook move together, and the reason is in
     // the control's name and its tooltip — a `title` is never the only signal here.
     expect(markState(info)).toBe('error:warning');
-    expect(info.querySelector('path')?.getAttribute('d')).toBe(WARNING_ICON_PATH);
+    expect(info.querySelector('path')?.getAttribute('d')).toBe(WARNING_GLYPH_D);
     expect(info.children).toHaveLength(1);
     expect(markNaming(info)).toEqual([
         `Details for Context Compaction · switch failed: ${message}`,
@@ -1549,7 +1566,7 @@ it('takes the refusal mark off a row whose next switch is accepted, and leaves t
     expect(row.dataset.enabled).toBe('false');
     expect(row.getAttribute('aria-pressed')).toBe('false');
     expect(markState(info)).toBe('idle:info');
-    expect(info.querySelector('path')?.getAttribute('d')).toBe(INFO_ICON_PATH);
+    expect(info.querySelector('path')?.getAttribute('d')).toBe(INFO_GLYPH_D);
     expect(markNaming(info)).toEqual(['Details for Context Compaction', 'Details for Context Compaction']);
     expect(byClass('.plugins-tab-status', 'p').hidden).toBe(true);
     expect(byClass('.plugins-tab-status', 'p').textContent).toBe('');

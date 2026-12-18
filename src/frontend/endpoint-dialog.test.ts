@@ -348,9 +348,10 @@ const serverRootInput = (): HTMLInputElement => byClass('.dialog #harness-server
 const applyButton = (): HTMLButtonElement =>
     byClass('.dialog .endpoint-actions button', 'button');
 
-// Every button the open layer owns, as `[host, label]` pairs: the × of the head and the
-// footer action. A third entry is a control this dialog is not supposed to have (the exact
-// array IS the "one button, labelled Apply" assertion).
+// Every button the open layer owns, as `[host, label]` pairs: the head's close control — a
+// drawn @rightless/icons `close` glyph, so its TEXT is empty — and the footer action. A third
+// entry is a control this dialog is not supposed to have (the exact array IS the "one button,
+// labelled Apply" assertion; the head's glyph itself is pinned where the dialog opens below).
 const dialogButtons = (): [string, string][] => [
     ...[...document.querySelectorAll<HTMLButtonElement>('.dialog button')].map(
         (button): [string, string] => [
@@ -584,11 +585,15 @@ it('opens the settings in a dialog titled Endpoint & model with every control', 
     expect([...actions.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Apply']);
     expect(applyButton().className).toBe('button primary');
     expect(applyButton().type).toBe('button');
-    // The whole layer has two buttons: the × of the head and this one. No `Reset`.
+    // The whole layer has two buttons: the head's close control (a drawn glyph, no text) and
+    // this one. No `Reset`.
     expect(dialogButtons()).toEqual([
-        ['head', '×'],
+        ['head', ''],
         ['body', 'Apply']
     ]);
+    expect(byClass('.dialog-close', 'button').querySelector('svg path')?.getAttribute('d')).toBe(
+        'M6 6l12 12M18 6L6 18'
+    );
 
     // The dropdown is the catalogue boot fetched, with the stored model selected. There is
     // no `Custom model…` entry and no manual input behind it.

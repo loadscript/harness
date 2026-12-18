@@ -4,17 +4,19 @@
 // refused enablement switch is outstanding on its row (R4 — `../main.ts setToolToggleFailure` /
 // `setPluginToggleFailure`, painted by `.tool-tab-info[data-toggle='error']`).
 //
-// Why such a small module is pinned at all: the sheet paints these elements from their CLASS NAME
-// and their geometry alone. `../styles.css .info-icon` supplies `stroke: currentColor`,
-// `stroke-width` and the round joins, and the element itself carries `fill="none"` — so if this
-// factory renames the class, moves the glyph outside the `viewBox`, or stops setting
-// `fill="none"`, the mark silently loses its stroke (or fills in as a black disc) in EVERY pane
-// at once, and no DOM test of a pane would say why. `tools-tab.test.ts` and `plugins-tab.test.ts`
-// pin the buttons AROUND these glyphs; this file pins the glyphs.
+// The geometry is @rightless/icons (deep svg-layer import — see ./info-icon.ts): ICON_INFO and
+// ICON_WARNING are the icon package's raw inner markup, mounted with innerHTML inside the shell
+// this module builds. So the pins here are the SAME two halves of the contract: the SHELL
+// (class, viewBox, aria-hidden, focusable — the sheet hangs `.info-icon` off the class) and the
+// MARKUP the icon package owns (element set, order, `d` values, and the shared stroke
+// vocabulary). A rename here, a geometry change in the icon package, or a stroke-vocabulary
+// drift in it is a failing test rather than a visual diff in EVERY pane at once.
+// `tools-tab.test.ts` and `plugins-tab.test.ts` pin the buttons AROUND these glyphs; this file
+// pins the glyphs.
 //
 // Run: yarn vitest run --config src/frontend/vitest.config.ts info-icon.test.ts
 
-import { INFO_ICON_CLASS, INFO_ICON_PATH, WARNING_ICON_PATH, createInfoIcon, createWarningIcon } from './info-icon';
+import { INFO_ICON_CLASS, createInfoIcon, createWarningIcon } from './info-icon';
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
@@ -28,16 +30,43 @@ const GLYPH_ATTRIBUTES = [
     'focusable=false'
 ];
 
+// The presentation the @rightless/icons stroke family bakes into EVERY stroked element
+// (its definitions.ts STROKE constant): fill disabled, stroke currentColor, round caps and
+// joins at width 2. Pinned once, asserted per element, so a stroke-vocabulary change in the
+// icon package surfaces here instead of thinning every mark in the UI.
+const STROKE_ATTRIBUTES = [
+    'fill=none',
+    'stroke=currentColor',
+    'stroke-width=2',
+    'stroke-linecap=round',
+    'stroke-linejoin=round'
+];
+
+// One mounted element as DATA: tag name + its attribute list in markup order. This IS the
+// exact-content pin (every attribute, in order) — asserted per glyph below against hardcoded
+// values verified against packages/rightless/icons src/components/svg/definitions.ts
+// (ICON_INFO = ring circle + stem + dot; ICON_WARNING = triangle-alert outline + stem + dot),
+// so a redraw in the icon package that moves the figure by a unit fails HERE, not as a visual
+// diff nobody notices. The element map is compared instead of the raw `innerHTML` string
+// because DOM serializers disagree on void-element spelling (`<path/>` vs `<path></path>`).
+const mounted = (element: Element): [string, string[]] => [
+    element.tagName,
+    [...element.attributes].map((attr) => `${attr.name}=${attr.value}`)
+];
+
+// The full mounted glyph as DATA — the whole figure, every element, in order.
+const glyphData = (icon: SVGSVGElement): [string, string[]][] => [...icon.children].map(mounted);
+
 describe('createInfoIcon', () => {
-    it('builds one detached <svg> in the SVG namespace, sized and stroked by the shared class', () => {
+    it('builds one detached <svg> in the SVG namespace, sized by the shared class', () => {
         const icon = createInfoIcon();
 
         // The namespace is not decoration: an `svg` made by `document.createElement` has the HTML
-        // namespace and renders NOTHING in a browser, which is why ./ui never parses HTML.
+        // namespace and renders NOTHING in a browser, which is why ./ui never parses HTML documents.
         expect(icon.namespaceURI).toBe(SVG_NAMESPACE);
         expect(icon.tagName).toBe('svg');
         // Attribute SET, in construction order — `class` first, because that is the hook
-        // `.info-icon` (styles.css:1134) hangs every visual property on.
+        // `.info-icon` (styles.css) hangs the sizing on.
         expect([...icon.attributes].map((attr) => `${attr.name}=${attr.value}`)).toEqual(GLYPH_ATTRIBUTES);
         // The class name is part of the contract with the sheet, so it is pinned literally here
         // as well as through the export a caller might rename.
@@ -55,51 +84,32 @@ describe('createInfoIcon', () => {
         expect(icon.parentNode).toBeNull();
     });
 
-    it('draws the mark as ONE stroked path, and nothing else', () => {
+    it('mounts the @rightless/icons info markup EXACTLY: ring circle, stem, dot — nothing else', () => {
         const icon = createInfoIcon();
 
-        // One child, one <path>: three SUB-PATHS of a single `d` (ring, stem, dot) so the whole
-        // glyph shares one stroke — the form `COPY_ICONS` uses in ./dialog.ts.
-        expect(icon.childElementCount).toBe(1);
-
-        const path = icon.firstElementChild as SVGPathElement;
-
-        expect(path.namespaceURI).toBe(SVG_NAMESPACE);
-        expect(path.tagName).toBe('path');
-        expect([...path.attributes].map((attr) => `${attr.name}=${attr.value}`)).toEqual([
-            'fill=none',
-            `d=${INFO_ICON_PATH}`
+        // The icon package's markup, verbatim through the innerHTML mount: three children in
+        // order (circle, stem path, dot path), each with the shared stroke vocabulary.
+        expect(icon.childElementCount).toBe(3);
+        expect(glyphData(icon)).toEqual([
+            ['circle', ['cx=12', 'cy=12', 'r=10', ...STROKE_ATTRIBUTES]],
+            ['path', ['d=M12 16v-4', ...STROKE_ATTRIBUTES]],
+            ['path', ['d=M12 8h.01', ...STROKE_ATTRIBUTES]]
         ]);
-        // `fill="none"` rides the ELEMENT rather than the sheet, because a filled ring would be a
-        // disc at 13px; the stroke is the sheet's business (`stroke: currentColor`).
-        expect(path.getAttribute('fill')).toBe('none');
-    });
-
-    it('states the geometry exactly: a 9-unit ring centred at (12,12), a stem and a capped dot', () => {
-        // The published data, pinned as a string so a "harmless" redraw that moves the glyph by a
-        // unit is a failing test rather than a visual diff someone has to notice.
-        expect(INFO_ICON_PATH).toBe('M12 3a9 9 0 0 1 0 18a9 9 0 0 1 0-18Z M12 11.2v5.3 M12 7.4v0.9');
-        // Three sub-paths, each absolute-M: ring, stem, dot.
-        expect(INFO_ICON_PATH.split(' M')).toHaveLength(3);
-        // The ring's extremes (3 and 21 inside a 24 box) leave 3 units of margin, which is what
-        // keeps the 1.7-unit stroke of `.info-icon` from being clipped by the viewBox edge.
-        expect(INFO_ICON_PATH).toContain('M12 3');
-        expect(INFO_ICON_PATH).toContain('a9 9 0 0 1 0 18');
-        // The stem sits on the vertical centre line, and the dot above it is a zero-length-looking
-        // segment that `stroke-linecap: round` turns into the dot.
-        expect(INFO_ICON_PATH).toContain('M12 11.2v5.3');
-        expect(INFO_ICON_PATH).toContain('M12 7.4v0.9');
+        // Every child is SVG-namespace: the shell parses its innerHTML in the foreign content
+        // mode, so no child silently becomes an inert HTML element.
+        expect([...icon.children].every((child) => child.namespaceURI === SVG_NAMESPACE)).toBe(true);
     });
 
     it('lets a caller re-size the mark from its own class without redrawing it', () => {
         // The Plugins pane (or any later caller) owns its own footprint: it swaps the class and
         // keeps the drawing, which is the whole reason the class is a parameter rather than a
-        // constant baked into the path.
+        // constant baked into the markup.
         const icon = createInfoIcon({ className: 'plugin-tab-info-icon' });
 
         expect(icon.getAttribute('class')).toBe('plugin-tab-info-icon');
         expect(icon.getAttribute('viewBox')).toBe('0 0 24 24');
-        expect((icon.firstElementChild as SVGPathElement).getAttribute('d')).toBe(INFO_ICON_PATH);
+        expect((icon.firstElementChild as SVGElement).tagName).toBe('circle');
+        expect(icon.querySelector('path')?.getAttribute('d')).toBe('M12 16v-4');
         // An explicit `className` of `''` is a REAL value, not "omit it": the factory merges with
         // `??`, so a caller that sizes the mark from its parent's selector can drop the shared
         // class entirely rather than inherit `.info-icon`'s 13px.
@@ -127,8 +137,8 @@ describe('createInfoIcon', () => {
 });
 
 // R4 — the failure figure. A pane's corner control swaps its ONLY child between these two glyphs,
-// so the pair is pinned as a pair: same element, same attributes, same class, same stroke
-// vocabulary, and a DIFFERENT path. Anything else and a swap would repaint the control's size or
+// so the pair is pinned as a pair: same shell, same attributes, same class, same stroke
+// vocabulary, and DIFFERENT markup. Anything else and a swap would repaint the control's size or
 // weight, and the reader would watch the button jump instead of its figure changing.
 describe('createWarningIcon', () => {
     it('builds the same element as the info glyph, down to the shared paint class', () => {
@@ -152,56 +162,35 @@ describe('createWarningIcon', () => {
         expect(icon.parentNode).toBeNull();
     });
 
-    it('draws one stroked path, and nothing else', () => {
+    it('mounts the @rightless/icons warning markup EXACTLY: triangle, stem, dot', () => {
         const icon = createWarningIcon();
 
-        expect(icon.childElementCount).toBe(1);
-
-        const path = icon.firstElementChild as SVGPathElement;
-
-        expect(path.namespaceURI).toBe(SVG_NAMESPACE);
-        expect(path.tagName).toBe('path');
-        expect([...path.attributes].map((attr) => `${attr.name}=${attr.value}`)).toEqual([
-            'fill=none',
-            `d=${WARNING_ICON_PATH}`
+        // Three stroked paths in order — the Lucide `triangle-alert` outline, the exclamation
+        // stem and its dot — each carrying the shared stroke vocabulary and nothing else.
+        expect(icon.childElementCount).toBe(3);
+        expect(glyphData(icon)).toEqual([
+            [
+                'path',
+                [
+                    'd=m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z',
+                    ...STROKE_ATTRIBUTES
+                ]
+            ],
+            ['path', ['d=M12 9v4', ...STROKE_ATTRIBUTES]],
+            ['path', ['d=M12 17h.01', ...STROKE_ATTRIBUTES]]
         ]);
-        // `fill="none"` on the element as well: a FILLED triangle at 13px is a solid wedge, and the
-        // mark is a stroke mark in this UI, not an emoji.
-        expect(path.getAttribute('fill')).toBe('none');
-    });
-
-    it('states the geometry exactly: an alert triangle with a stem and a capped dot', () => {
-        // Pinned as a string, same rule as the info path: a redraw that shifts the figure by a
-        // unit must fail here, not become a visual diff nobody notices.
-        expect(WARNING_ICON_PATH).toBe(
-            'M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z M12 9v4 M12 16.8v0.9'
-        );
-        // Three sub-paths, each starting with an absolute `M`: triangle, stem, dot — the SAME
-        // count and idiom as the info glyph, which is what makes the two read as one family.
-        expect(WARNING_ICON_PATH.split(' M')).toHaveLength(3);
-        expect(WARNING_ICON_PATH).not.toBe(INFO_ICON_PATH);
-        // The triangle: Lucide's `triangle-alert` outline — closed (`Z`), apex near (12, 4), base
-        // at y=21 from x=4 to x=20. Its extremes sit ≥2.2 units inside the viewBox, so the
-        // 1.7-unit stroke is not clipped by the edge (the ring leaves 3, and both must clear).
-        expect(WARNING_ICON_PATH).toContain('M21.73 18');
-        expect(WARNING_ICON_PATH).toContain('A2 2 0 0 0 4 21h16');
-        // Closed figure — an open triangle would read as a chevron at 13px.
-        expect(WARNING_ICON_PATH).toContain('-3Z');
-        // The stem and dot are centred on x=12 — the same axis the "i" uses — and the dot is a
-        // short segment the round linecap turns into a dot (`v0.9`), so neither glyph needs a
-        // second element to say "alert".
-        expect(WARNING_ICON_PATH).toContain('M12 9v4');
-        expect(WARNING_ICON_PATH).toContain('M12 16.8v0.9');
-        // The stem ends at 13 and the dot starts at 16.8: they must not merge into one line,
-        // because a merged glyph reads as an exclamation inside a box rather than an alert.
-        expect(WARNING_ICON_PATH).not.toContain('M12 9v7');
+        expect([...icon.children].every((child) => child.namespaceURI === SVG_NAMESPACE)).toBe(true);
+        // The pair never collides: a mounted warning mark is NOT a mounted info mark.
+        expect(glyphData(icon)).not.toEqual(glyphData(createInfoIcon()));
     });
 
     it('takes the same className override as its twin, so either pane can size either glyph', () => {
         const icon = createWarningIcon({ className: 'plugin-tab-info-icon' });
 
         expect(icon.getAttribute('class')).toBe('plugin-tab-info-icon');
-        expect((icon.firstElementChild as SVGPathElement).getAttribute('d')).toBe(WARNING_ICON_PATH);
+        expect(icon.querySelector('path')?.getAttribute('d')).toBe(
+            'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z'
+        );
         expect(createWarningIcon({ className: '' }).getAttribute('class')).toBe('');
         // Both panes mount these marks from `createInfoIcon()` / `createWarningIcon()` with NO
         // argument, so the DEFAULT is the contract that matters: the shared class, unchanged.

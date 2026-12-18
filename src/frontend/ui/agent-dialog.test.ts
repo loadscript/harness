@@ -641,6 +641,17 @@ describe('the add picker', () => {
         expect(addButton().getAttribute('aria-expanded')).toBe('false');
         expect(apply.calls).toEqual([]);
 
+        // T5d: the header control's `+` is the @rightless/icons `plus` glyph drawn as a
+        // decorative svg child (exact `d` hardcoded; a redraw in the icon package must fail
+        // here) — no text node, and the accessible name is the button's own `aria-label`.
+        expect(addButton().textContent).toBe('');
+        expect(addButton().querySelector('svg.agent-dialog-add-glyph')?.getAttribute('viewBox')).toBe(
+            '0 0 24 24'
+        );
+        expect(addButton().querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+        expect(addButton().querySelector('svg')?.getAttribute('focusable')).toBe('false');
+        expect(addButton().querySelector('path')?.getAttribute('d')).toBe('M12 5v14M5 12h14');
+
         openPicker();
 
         expect(addButton().getAttribute('aria-expanded')).toBe('true');
@@ -2246,7 +2257,14 @@ describe('the preset-turn editor (the underload agent `prefix`)', () => {
         expect(prefixRoleSelect(1).getAttribute('aria-label')).toBe('Role for preset turn 2 for Instruct');
         expect(prefixContentBox(1).getAttribute('aria-label')).toBe('Content for preset turn 2 for Instruct');
         expect(prefixAddButton().getAttribute('aria-label')).toBe('Add a preset turn for Instruct');
-        expect(prefixAddButton().textContent).toBe('+ Add turn');
+        // T5d: the `+` prefix of the old '+ Add turn' label is the @rightless/icons `plus`
+        // glyph drawn as a decorative svg child (exact `d` hardcoded); the WORD stays text,
+        // so textContent is 'Add turn' and the accessible name is the `aria-label` below.
+        expect(prefixAddButton().textContent).toBe('Add turn');
+        expect(prefixAddButton().querySelector('svg.agent-dialog-prefix-add-glyph path')?.getAttribute('d')).toBe(
+            'M12 5v14M5 12h14'
+        );
+        expect(prefixAddButton().querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
         expect(prefixContentBox(0).disabled).toBe(false);
         expect(prefixContentBox(0).title).toBe(
             'A preset turn this agent starts a new conversation with. Saved on this harness template for new sessions.'
@@ -2275,6 +2293,23 @@ describe('the preset-turn editor (the underload agent `prefix`)', () => {
         expect(prefixAction('remove', 1).title).toBe('Remove this preset turn when you save.');
         expect(prefixAction('remove', 2).getAttribute('aria-label')).toBe(
             'Remove preset turn 3 from Instruct'
+        );
+
+        // T5c: the three figures are @rightless/icons markup (chevron-up / chevron-down for
+        // the directional moves, close cross for the removal — exact `d` hardcoded; a redraw
+        // in the icon package must fail here), mounted as decorative svg children. happy-dom
+        // serializes svg children as `<path ...></path>`, so the pins are element/attribute
+        // level, and the characters they replaced (`↑`/`↓`/`×`) contributed no accessible
+        // name — the button's `aria-label` above still does.
+        expect(prefixAction('up', 1).textContent).toBe('');
+        expect(prefixAction('up', 1).querySelector('svg.agent-dialog-prefix-glyph')).not.toBeNull();
+        expect(prefixAction('up', 1).querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 24 24');
+        expect(prefixAction('up', 1).querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+        expect(prefixAction('up', 1).querySelector('svg')?.getAttribute('focusable')).toBe('false');
+        expect(prefixAction('up', 1).querySelector('path')?.getAttribute('d')).toBe('M6 15l6-6 6 6');
+        expect(prefixAction('down', 1).querySelector('path')?.getAttribute('d')).toBe('M6 9l6 6 6-6');
+        expect(prefixAction('remove', 1).querySelector('path')?.getAttribute('d')).toBe(
+            'M6 6l12 12M18 6L6 18'
         );
     });
 

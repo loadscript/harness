@@ -206,6 +206,21 @@ import { blockDetailFingerprintOf, openBlockDetail } from './context-detail';
 import type { BlockDetailDialog } from './context-detail';
 // V1 change stamp of one compiled display tree (see ./display-stamp.ts for the rationale).
 import { displayStampOf } from './display-stamp';
+// The bar's drawn figures' geometry comes from @rightless/icons — the repo's single icon
+// source — through its SVG STRING layer (`src/components/svg`), deep-imported so the
+// package barrel's React layer never enters this framework-free bundle. Each constant is
+// pure inner-SVG markup mounted with innerHTML: ICON_CHEVRON_DOWN (collapse, `createCollapseIcon`),
+// ICON_PLAY (resume), ICON_CLOSE/ICON_STOP (the delete/stop figure that morphs by protection
+// state) and ICON_BRACES (the transcript control's figure). This module still never parses
+// an HTML document — the markup is icon-package data. Cross-reference: ui/info-icon.ts uses
+// the same deep import for the corner marks.
+import {
+    ICON_BRACES,
+    ICON_CHEVRON_DOWN,
+    ICON_CLOSE,
+    ICON_PLAY,
+    ICON_STOP
+} from '@rightless/icons/src/components/svg';
 import { applyAttachmentChips } from './attachments';
 import { enhanceFileLinks } from './file-links';
 import { openFilePreview } from './file-preview';
@@ -1634,22 +1649,19 @@ type SectionCollapse = {
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
-// The chevron is ONE down-pointing path; CSS rotates it 180° while `aria-expanded="true"`
-// — the value the button carries CONSTANTLY (see `SectionCollapse`) — so the glyph points
-// UP for the one action it offers, the DOM never has to swap paths, and the animation is a
-// pure transform. Same data-only SVG construction as `createCopyIcon` (ui/dialog.ts):
-// this module never parses HTML, and `aria-hidden` keeps the glyph out of the
+// The chevron is the @rightless/icons `chevronDown` glyph (ONE down-pointing path); CSS
+// rotates it 180° while `aria-expanded="true"` — the value the button carries CONSTANTLY
+// (see `SectionCollapse`) — so the glyph points UP for the one action it offers, the DOM
+// never has to swap paths, and the animation is a pure transform. Same shell-plus-innerHTML
+// construction as `createCopyIcon` (ui/dialog.ts): this module never parses an HTML document,
+// the injected markup is icon-package data, and `aria-hidden` keeps the glyph out of the
 // accessible name the button carries.
 const createCollapseIcon = (): SVGSVGElement => {
     const icon = document.createElementNS(SVG_NAMESPACE, 'svg');
     icon.setAttribute('viewBox', '0 0 24 24');
     icon.setAttribute('aria-hidden', 'true');
     icon.setAttribute('focusable', 'false');
-
-    const path = document.createElementNS(SVG_NAMESPACE, 'path');
-    path.setAttribute('fill', 'none');
-    path.setAttribute('d', 'M6 9l6 6 6-6');
-    icon.append(path);
+    icon.innerHTML = ICON_CHEVRON_DOWN;
 
     return icon;
 };
@@ -2243,19 +2255,23 @@ export type ThreadDeleteProtection = 'default' | 'active';
 // screenshot-free test can pin the exact copy of every state.
 const ACTION_LABELS = {
     // Delete mode keeps EXACTLY today's copy in every state — including while the DELETE
-    // is in flight, where only `disabled`/`title` change. R1 does not touch it.
-    delete: { text: 'Delete', glyph: 'X' },
+    // is in flight, where only `disabled`/`title` change. R1 does not touch it. T5e: the
+    // `X` character became the drawn @rightless/icons `close` figure (`paintDeleteFigure`
+    // below) — NO `glyph` field: the figure is package data, not copy.
+    delete: { text: 'Delete' },
     // The stop copy uses the ellipsis character, matching what the board already shows
-    // for a pending delete; `pending` is the desktop label, the glyph stays `■` so the
-    // mobile button never reads as a spinner-only control.
-    stop: { text: 'Stop', glyph: '■', pending: 'Stopping…' },
-    // T4/R2: the THIRD action, and the only non-destructive one in the bar. Its glyph is
-    // the play triangle — the same character the composer's send button already paints
-    // (main.ts, `actionButton.textContent = '▶'`), because this package ships no icon
-    // library and a text glyph keeps the mobile swap rule uniform. `pending` follows the
-    // stop precedent: the button is disabled while the POST is in flight, and the label
-    // says so instead of silently absorbing a second press.
-    resume: { text: 'Resume', glyph: '▶', pending: 'Resuming…' }
+    // for a pending delete; `pending` is the desktop label, and the figure stays the drawn
+    // stop square in both stop sub-states so the mobile button never reads as a
+    // spinner-only control (T5e: the `■` character became that figure).
+    stop: { text: 'Stop', pending: 'Stopping…' },
+    // T4/R2: the THIRD action, and the only non-destructive one in the bar. T5d: its
+    // figure is now the @rightless/icons `play` glyph drawn by `createResumeGlyph` below —
+    // the `▶` character it replaced was typed text (the composer's send mark made the same
+    // migration earlier, main.ts `createSendMark`). NO `glyph` field: the drawn figure is
+    // a constant (only the LABEL swaps for `pending`), so there is no copy left to hold.
+    // `pending` follows the stop precedent: the button is disabled while the POST is in
+    // flight, and the label says so instead of silently absorbing a second press.
+    resume: { text: 'Resume', pending: 'Resuming…' }
 } as const;
 
 // The hover reasons, in ONE place so the wording cannot drift between the states the
@@ -3087,15 +3103,42 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             transcriptButton.classList.add(input.transcriptClass);
         }
         const transcriptLabel = el('span', 'action-label', 'Transcript');
-        const transcriptGlyph = el('span', 'action-glyph', '{}');
+        // T5e: the `{}` characters became the drawn @rightless/icons `braces` figure — same
+        // `action-glyph` class as the label swap uses, svg-sized by `svg.action-glyph`. The
+        // button's aria-label carries the name (set in `sync`); the figure is decoration.
+        const transcriptGlyph = document.createElementNS(SVG_NAMESPACE, 'svg');
+        transcriptGlyph.setAttribute('class', 'action-glyph');
+        transcriptGlyph.setAttribute('viewBox', '0 0 24 24');
+        transcriptGlyph.setAttribute('aria-hidden', 'true');
+        transcriptGlyph.setAttribute('focusable', 'false');
+        transcriptGlyph.innerHTML = ICON_BRACES;
         transcriptButton.append(transcriptLabel, transcriptGlyph);
         transcriptButton.addEventListener('click', input.open);
 
         const deleteButton = el('button', 'thread-delete');
         deleteButton.type = 'button';
         const deleteLabel = el('span', 'action-label', 'Delete');
-        const deleteGlyph = el('span', 'action-glyph', 'X');
+        // T5e: the `X`/`■` characters became ONE drawn figure that MORPHS by protection
+        // state — the @rightless/icons `close` cross for Delete, the `stop` square for Stop
+        // (`paintDeleteFigure` below). Same `action-glyph` class as the label swap uses;
+        // the button's aria-label carries the name (set in `sync`).
+        const deleteGlyph = document.createElementNS(SVG_NAMESPACE, 'svg');
+        deleteGlyph.setAttribute('class', 'action-glyph');
+        deleteGlyph.setAttribute('viewBox', '0 0 24 24');
+        deleteGlyph.setAttribute('aria-hidden', 'true');
+        deleteGlyph.setAttribute('focusable', 'false');
+        deleteGlyph.setAttribute('data-figure', 'delete');
+        deleteGlyph.innerHTML = ICON_CLOSE;
         deleteButton.append(deleteLabel, deleteGlyph);
+
+        // The morph, guarded by the last painted figure: `sync` runs on every roster tick,
+        // and re-parsing the markup for a figure that never changed would churn the DOM.
+        const paintDeleteFigure = (figure: 'delete' | 'stop'): void => {
+            if (deleteGlyph.getAttribute('data-figure') === figure) return;
+
+            deleteGlyph.setAttribute('data-figure', figure);
+            deleteGlyph.innerHTML = figure === 'stop' ? ICON_STOP : ICON_CLOSE;
+        };
         deleteButton.addEventListener('click', () => {
             const threadId = input.target();
             if (threadId === undefined) return;
@@ -3122,7 +3165,17 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         const resumeButton = el('button', 'resume-open action-resume');
         resumeButton.type = 'button';
         const resumeLabel = el('span', 'action-label', ACTION_LABELS.resume.text);
-        const resumeGlyph = el('span', 'action-glyph', ACTION_LABELS.resume.glyph);
+        // T5d: the glyph node IS the drawn @rightless/icons `play` figure — same
+        // `action-glyph` class as the text figures beside it, so the stylesheet's label↔glyph
+        // swap (and the phone media rule) keeps working untouched; `svg.action-glyph` sizes
+        // it (the `▶` character it replaced took its size from the shared 12px font). The
+        // button's aria-label carries the name (set in `sync`); the figure is decoration.
+        const resumeGlyph = document.createElementNS(SVG_NAMESPACE, 'svg');
+        resumeGlyph.setAttribute('class', 'action-glyph');
+        resumeGlyph.setAttribute('viewBox', '0 0 24 24');
+        resumeGlyph.setAttribute('aria-hidden', 'true');
+        resumeGlyph.setAttribute('focusable', 'false');
+        resumeGlyph.innerHTML = ICON_PLAY;
         resumeButton.append(resumeLabel, resumeGlyph);
         resumeButton.hidden = true;
         resumeButton.addEventListener('click', () => {
@@ -3208,7 +3261,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             resumeLabel.textContent = resuming
                 ? ACTION_LABELS.resume.pending
                 : ACTION_LABELS.resume.text;
-            resumeGlyph.textContent = ACTION_LABELS.resume.glyph;
+            // T5d: no glyph write here any more — the drawn play figure is a constant
+            // (only the label swaps for the pending state), so `resumeGlyph` is untouched.
             resumeButton.setAttribute(
                 'aria-label',
                 resuming ? `Resuming thread ${name}` : `Resume thread ${name}`
@@ -3237,7 +3291,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 deleteButton.hidden = true;
                 deleteButton.classList.remove('thread-stop');
                 deleteLabel.textContent = ACTION_LABELS.delete.text;
-                deleteGlyph.textContent = ACTION_LABELS.delete.glyph;
+                paintDeleteFigure('delete');
                 deleteButton.disabled = true;
                 deleteButton.setAttribute('aria-label', `Delete thread ${name}`);
                 deleteButton.title = ACTION_TITLES.threadDefault;
@@ -3261,7 +3315,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 deleteLabel.textContent = stopping
                     ? ACTION_LABELS.stop.pending
                     : ACTION_LABELS.stop.text;
-                deleteGlyph.textContent = ACTION_LABELS.stop.glyph;
+                paintDeleteFigure('stop');
                 deleteButton.setAttribute(
                     'aria-label',
                     stopping ? `Stopping thread ${name}` : `Stop thread ${name}`
@@ -3280,7 +3334,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             deleteButton.hidden = false;
             deleteButton.classList.remove('thread-stop');
             deleteLabel.textContent = ACTION_LABELS.delete.text;
-            deleteGlyph.textContent = ACTION_LABELS.delete.glyph;
+            paintDeleteFigure('delete');
             deleteButton.disabled = transcriptBusy || options.deleteThread === undefined;
             deleteButton.setAttribute('aria-label', `Delete thread ${name}`);
             deleteButton.title = transcriptBusy

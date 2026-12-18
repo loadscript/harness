@@ -1075,7 +1075,12 @@ describe('responsive thread action bar', () => {
 
         const barDelete = actionButton(bar, '.thread-delete');
         expect(barDelete.querySelector('.action-label')?.textContent).toBe('Delete');
-        expect(barDelete.querySelector('.action-glyph')?.textContent).toBe('X');
+        // T5e: the `X` character became the drawn @rightless/icons `close` figure (exact
+        // `d` hardcoded; a redraw in the icon package must fail here) — no text node.
+        expect(barDelete.querySelector('.action-glyph')?.textContent).toBe('');
+        expect(barDelete.querySelector('svg.action-glyph path')?.getAttribute('d')).toBe(
+            'M6 6l12 12M18 6L6 18'
+        );
         expect(barDelete.getAttribute('aria-label')).toBe('Delete thread RR1');
         // This standalone board has no DELETE transport; the control is honest
         // about that instead of pretending the action is wired.
@@ -1083,7 +1088,15 @@ describe('responsive thread action bar', () => {
 
         const barTranscript = actionButton(bar, '.transcript-open');
         expect(barTranscript.querySelector('.action-label')?.textContent).toBe('Transcript');
-        expect(barTranscript.querySelector('.action-glyph')?.textContent).toBe('{}');
+        // T5e: the `{}` characters became the drawn @rightless/icons `braces` figure (both
+        // paths' exact `d` hardcoded) — no text node.
+        expect(barTranscript.querySelector('.action-glyph')?.textContent).toBe('');
+        expect(
+            [...barTranscript.querySelectorAll('svg.action-glyph path')].map((path) => path.getAttribute('d'))
+        ).toEqual([
+            'M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1',
+            'M16 3h1a2 2 0 0 1 2 2v5c0 1.1.9 2 2 2a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1'
+        ]);
         expect(barTranscript.getAttribute('aria-label')).toBe('Open the JSON transcript of RR1');
 
         // T4/R2: this fixture's thread is `idle` — live but not halted — so the third child
@@ -1805,7 +1818,16 @@ describe('one press thread deletion', () => {
         // of pretending the action is wired (same honesty rule as an unwired Delete).
         expect(runningStop.disabled).toBe(true);
         expect(runningStop.querySelector('.action-label')?.textContent).toBe('Stop');
-        expect(runningStop.querySelector('.action-glyph')?.textContent).toBe('■');
+        // T5e: the `■` character became the drawn @rightless/icons `stop` square (exact
+        // geometry hardcoded; the figure MORPHED from the close cross by protection state)
+        // — no text node.
+        expect(runningStop.querySelector('.action-glyph')?.textContent).toBe('');
+        expect(runningStop.querySelector('svg.action-glyph')?.getAttribute('data-figure')).toBe('stop');
+        expect(
+            ['x', 'y', 'width', 'height', 'rx'].map((attr) =>
+                runningStop.querySelector('svg.action-glyph rect')?.getAttribute(attr)
+            )
+        ).toEqual(['6', '6', '12', '12', '1']);
         expect(runningStop.getAttribute('aria-label')).toBe('Stop thread RR6');
         expect(runningStop.title).toBe('Thread stop is not wired in this host.');
 
