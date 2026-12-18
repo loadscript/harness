@@ -30,7 +30,7 @@
 //   - ../styles.css `.info-icon`        — the single rule that sizes BOTH glyphs
 //   - @rightless/icons src/components/svg/definitions.ts — ICON_INFO / ICON_WARNING geometry
 
-import { ICON_INFO, ICON_WARNING } from '@rightless/icons/src/components/svg';
+import { ICON_INFO, ICON_WARNING } from '@rightless/icons';
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 

@@ -380,7 +380,7 @@ import {
     ICON_PLUS,
     ICON_SETTINGS,
     ICON_STOP
-} from '@rightless/icons/src/components/svg';
+} from '@rightless/icons';
 import {
     composerActionOf,
     composerFieldHeight,

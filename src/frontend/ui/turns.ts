@@ -220,7 +220,7 @@ import {
     ICON_CLOSE,
     ICON_PLAY,
     ICON_STOP
-} from '@rightless/icons/src/components/svg';
+} from '@rightless/icons';
 import { applyAttachmentChips } from './attachments';
 import { enhanceFileLinks } from './file-links';
 import { openFilePreview } from './file-preview';

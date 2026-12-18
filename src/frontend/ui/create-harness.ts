@@ -28,7 +28,7 @@ import type { DialogHandle } from './dialog';
 // Each constant is pure inner-SVG markup mounted with innerHTML into the decorative shell
 // `createGlyphMark` builds (same construction as ./dialog.ts): `close` on the chip remove,
 // `minus`/`plus` on the chip rank stepper.
-import { ICON_CLOSE, ICON_MINUS, ICON_PLUS } from '@rightless/icons/src/components/svg';
+import { ICON_CLOSE, ICON_MINUS, ICON_PLUS } from '@rightless/icons';
 
 export type CreateHarnessOptions = {
     // Read on every open so a later bootstrap/refresh is reflected.

@@ -171,7 +171,7 @@ import {
     ICON_CHEVRON_UP,
     ICON_CLOSE,
     ICON_PLUS
-} from '@rightless/icons/src/components/svg';
+} from '@rightless/icons';
 
 // ONE PRESET TURN — the underload agent's `prefix` field: the seeded HISTORY a NEW
 // conversation starts with, injected after every instruction system message and before the

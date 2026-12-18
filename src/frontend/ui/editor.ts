@@ -36,7 +36,7 @@ import type { TextSelection } from './attachments';
 // (`src/components/svg`), deep-imported so the package barrel's React layer never enters
 // this framework-free bundle. Pure inner-SVG markup, mounted with innerHTML into the
 // decorative shell `createRemoveGlyph` builds (same construction as ./dialog.ts).
-import { ICON_CLOSE } from '@rightless/icons/src/components/svg';
+import { ICON_CLOSE } from '@rightless/icons';
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 

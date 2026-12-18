@@ -88,7 +88,7 @@ import { sortModelIds } from './model-order';
 // bundle. Each constant is pure inner-SVG markup mounted with innerHTML into the decorative
 // shell `createGlyphMark` builds (same construction as ./dialog.ts): `close` on the tile
 // remove, `plus`/`minus` on the rank stepper, `chevronDown` on the summary disclosure.
-import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_MINUS, ICON_PLUS } from '@rightless/icons/src/components/svg';
+import { ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_MINUS, ICON_PLUS } from '@rightless/icons';
 
 export type AgentRowOptions = {
     // Member names in display order (entry agent first); the entry agent is also

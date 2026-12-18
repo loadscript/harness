@@ -94,7 +94,7 @@
 // layer never enters this framework-free bundle. The `ICON_*` constants are pure inner-SVG
 // markup; every glyph below mounts them inside a shell this module builds (the module still
 // never parses an HTML document — the parsed markup is icon-package data).
-import { ICON_CHECK, ICON_CLOSE, ICON_COPY, ICON_WARNING } from '@rightless/icons/src/components/svg';
+import { ICON_CHECK, ICON_CLOSE, ICON_COPY, ICON_WARNING } from '@rightless/icons';
 
 // ---------------------------------------------------------------------------
 // Public contract

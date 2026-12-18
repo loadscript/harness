@@ -33,7 +33,7 @@ import { attachmentMarker, validateAttachments } from '../../shared';
 // (`src/components/svg`), deep-imported so the package barrel's React layer never enters
 // this framework-free bundle. Pure inner-SVG markup, mounted with innerHTML into the
 // decorative shell `createRemoveGlyph` builds (same construction as ./dialog.ts).
-import { ICON_CLOSE } from '@rightless/icons/src/components/svg';
+import { ICON_CLOSE } from '@rightless/icons';
 
 // The exact kinds the wire contract accepts. Kept as a local alias so callers do
 // not need to reach into the type module for a union member.
