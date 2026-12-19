@@ -1461,3 +1461,45 @@ it('shows unknown inherit baselines while the roster is in flight, then follows 
         'Inherit · m1'
     ]);
 });
+
+// T7/R9: boot's provider lookup is fire-and-forget, so the agent dialog can be opened
+// BEFORE `POST /models` answers. Every select is then built with an EMPTY catalogue and
+// carries only its `Inherit · <model>` row. The dialog's change-detector must include the
+// published catalogue, or the open dialog would keep that one-option list until the
+// reader closes and reopens it — the intermittent "no model to choose" report.
+it('fills an already-open dialog when the provider catalogue answers later', async () => {
+    let releaseModels: ((value: Response) => void) | undefined;
+    const modelsGate = new Promise<Response>((resolve) => {
+        releaseModels = resolve;
+    });
+
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(
+            viewAwareFetch(async (input: RequestInfo | URL) => {
+                const url = String(input);
+
+                if (url === '/api') return json(bootstrap());
+                if (url === '/api/models') return modelsGate;
+
+                throw new Error(`unexpected request: ${url}`);
+            }, { root: '/api' })
+        )
+    );
+
+    await import('./main');
+    await flush();
+    await flush();
+
+    // Opened while the lookup is still in flight: the inherit choice is all the select has.
+    expect(optionTexts(modelSelects()[0])).toEqual(['Inherit · m1']);
+
+    releaseModels?.(json({ models: ['m1', 'm2'] }));
+    await flush();
+    await flush();
+
+    // The SAME open dialog now offers the provider's ids (the baseline m1 is option 0), so
+    // no reopen is needed to change a model.
+    expect(optionTexts(modelSelects()[0])).toEqual(['Inherit · m1', 'm2']);
+    expect(document.querySelector('.dialog')).not.toBeNull();
+});

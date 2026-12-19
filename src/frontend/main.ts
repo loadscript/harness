@@ -3090,13 +3090,12 @@ const publishModelCatalogue = (endpoint: ModelLookup, ids: readonly string[]): v
 
     // The per-agent model dropdowns are built from the published catalogue by
     // `agentModelSelectOf`, so the chrome that hosts them repaints here: the composer's agent
-    // control is rebuilt, and a per-agent dialog opened AFTER this point offers the real ids
-    // rather than only the effective default/current labels (`current` is the ACTIVE
-    // conversation, ./main.ts `current`). What this deliberately does NOT do is repaint a
-    // per-agent dialog that is ALREADY open: `agentDialogSignatureOf` keys on the conversation
-    // view and its own model map, not on the shared catalogue, so `refreshAgentDialog` finds an
-    // unchanged signature and bails. That open dialog picks the new ids up when it is next
-    // opened; widening the signature is out of scope for this pass.
+    // control is rebuilt, and every per-agent dialog offers the real ids rather than only the
+    // effective default/current labels (`current` is the ACTIVE conversation, ./main.ts
+    // `current`). The dialog's change-detector (`agentDialogSignatureOf`) carries the catalogue
+    // for exactly this answer: boot's lookup is fire-and-forget, so a dialog opened while it is
+    // still in flight was built with NO options and must be repainted here, not left holding a
+    // single `Inherit · <model>` row until the reader closes and reopens it.
     const activeInstance = current;
     if (activeInstance !== undefined) renderHarnessChrome();
 };
@@ -8645,6 +8644,14 @@ const agentDialogSignatureOf = (view: AgentView): string =>
         ranks: view.ranks,
         editable: view.editable,
         models: view.models,
+        // T7/R9: the SHARED provider catalogue is part of what the dialog PAINTS — every
+        // chip's model select is built from it. `modelIds` is published by a fire-and-forget
+        // boot lookup (and replaced again when Apply commits another endpoint), so a dialog
+        // opened before that answer arrived would otherwise keep the one-option list it was
+        // built with: `refreshAgentDialog` compares this signature and would bail on an
+        // unchanged view, leaving the reader no model to choose until a reopen. Carrying the
+        // array here makes the catalogue answer (and its clear) repaint the open dialog.
+        catalogue: modelIds,
         // T7: the default model and a saved conversation's per-binding inherited
         // baselines are painted by every inherit label, so a late read that reveals
         // either has to move the signature or the open dialog would keep the old text.
