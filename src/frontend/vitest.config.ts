@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 //
 //     npx vitest run --config src/frontend/vitest.config.ts
 //
-// happy-dom is a workspace devDependency; the UI is DOM code, so it needs a DOM.
+// happy-dom is a devDependency; the UI is DOM code, so it needs a DOM.
 export default defineConfig({
     // Root is this folder, so `include` is relative to src/frontend and the
     // CSS-contract tests resolve styles.css from here.
@@ -19,7 +19,11 @@ export default defineConfig({
     test: {
         environment: 'happy-dom',
         globals: true,
-        setupFiles: [fileURLToPath(new URL('../../../../../vitest.setup.ts', import.meta.url))],
+        // The setup file lives BESIDE this config (`./vitest.setup.ts`), not at the
+        // monorepo root five levels up: this package is also a standalone GitHub repo
+        // whose CI checks it out without the workspace around it, and the old
+        // `../../../../../vitest.setup.ts` resolved outside that checkout.
+        setupFiles: [fileURLToPath(new URL('./vitest.setup.ts', import.meta.url))],
         include: ['**/*.test.ts'],
         exclude: ['**/node_modules/**', '**/dist/**']
     }

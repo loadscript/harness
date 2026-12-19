@@ -19,7 +19,11 @@
         "noEmit": true,
         "esModuleInterop": true,
         "strict": true,
-        "lib": ["decorators", "dom", "es5", "scripthost", "es2015.collection"],
+        // `es2021.weakref` is for the Vitest setup's happy-dom shims
+        // (`src/frontend/vitest.setup.ts`: WeakRef/FinalizationRegistry), which the
+        // package typechecks with the rest of `src`. The library code itself needs
+        // nothing newer than `es2015.collection`.
+        "lib": ["decorators", "dom", "es5", "scripthost", "es2015.collection", "es2021.weakref"],
         "types": ["node", "vite/client", "vitest/globals"]
     },
     "exclude": ["node_modules", "Temp", "**/*.test.ts", "**/dist/*", "**/lib/*"],
