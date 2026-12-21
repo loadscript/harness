@@ -13,12 +13,13 @@
 // `/v1/harness/stream`, and an upgrade Vite does not proxy is a 404 the UI reads as
 // "no socket", not as a page error.
 
-// Where the harness API lives during UI development. The service gateway is the
-// normal host; the optional standalone launcher (`yarn dev:server`) serves the
-// same API at `/api` on :5181. Set HARNESS_DEV_API to that mount to develop the
-// UI against it without changing the client:
+// Where the harness API lives during UI development. The typecrate services
+// gateway (`yarn start-rust`, default :8000) is the normal host; the optional
+// standalone `typecrate-harness-server` serves the same API at `/v1/harness` on
+// :5181. Set HARNESS_DEV_API to another host/mount to develop the UI against it
+// without changing the client:
 //
-//     HARNESS_DEV_API=http://127.0.0.1:5181/api yarn dev:frontend
+//     HARNESS_DEV_API=http://127.0.0.1:5181/v1/harness yarn dev:frontend
 //
 // LAN development (R7/R8): the dev server binds the dual-stack wildcard, so a
 // phone/another machine loads the page from `http://<LAN-IP>:<printed port>/`. The
@@ -33,7 +34,7 @@
 // inspects them (and so the Vite path stays byte-compatible with the previous
 // behavior). Do not remove this when changing the target: any HARNESS_DEV_API
 // mount (http or https, any host/port) must stamp its own `URL.origin`.
-export const DEFAULT_DEV_API = 'http://127.0.0.1:5000/v1/harness';
+export const DEFAULT_DEV_API = 'http://127.0.0.1:8000/v1/harness';
 
 // LAN + loopback opt-in for `yarn dev:frontend` (R7, R11). Lives beside the proxy
 // config helpers because `vite.config.ts` cannot be imported by Vitest (its
@@ -109,9 +110,9 @@ const CANONICAL_ROOT = '/v1/harness';
 // `/v1/harness/...`; the target's PATH is the upstream mount, so the same helper
 // serves every deployment:
 //
-//   http://127.0.0.1:5000/v1/harness -> /v1/harness/health => /v1/harness/health
-//   http://127.0.0.1:5000            -> /v1/harness/health => /v1/harness/health
-//   http://127.0.0.1:5181/api        -> /v1/harness/health => /api/health
+//   http://127.0.0.1:8000/v1/harness -> /v1/harness/health => /v1/harness/health
+//   http://127.0.0.1:8000            -> /v1/harness/health => /v1/harness/health
+//   http://127.0.0.1:9000/custom/api -> /v1/harness/health => /custom/api/health
 //
 // Validated once here because this value ends up as every UI request's target.
 // A trailing slash is normalized away so the default does not produce `//`.

@@ -4256,7 +4256,7 @@ const emptyTitle = (): string | null | undefined =>
 const emptyText = (): string | null | undefined => document.querySelector('.empty-text')?.textContent;
 
 const OFFLINE_HINT =
-    'Start the API with `yarn start-service` (repo root, /v1/harness on :5000), then reload. `yarn dev:frontend` is the Vite UI only; it does not start an API.';
+    'Start the API with `yarn start-rust` (repo root, /v1/harness on :8000), then reload. `yarn dev:frontend` is the Vite UI only; it does not start an API.';
 
 const expectOfflinePane = (message: string): void => {
     expect(emptyTitle()).toBe('Harness server unavailable');

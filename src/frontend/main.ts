@@ -17619,8 +17619,8 @@ const showOffline = (message: string): void => {
             'p',
             'empty-hint',
             candidates.length > 0
-                ? `This page is hosted on a static host, so it dialed its own chain of harness servers in order — ${candidates.join(', ')} — and none answered. Start the service on one of those machines (\`yarn start-service\`, /v1/harness on :5000) and Retry, or open the UI from the server itself. A plain-HTTP LAN address can also be blocked by the browser as mixed content on an HTTPS page; \`?apiRoot=\` pins one host instead.`
-                : 'Start the API with `yarn start-service` (repo root, /v1/harness on :5000), then reload. `yarn dev:frontend` is the Vite UI only; it does not start an API.'
+                ? `This page is hosted on a static host, so it dialed its own chain of harness servers in order — ${candidates.join(', ')} — and none answered. Start the service on one of those machines (\`yarn start-rust\`, /v1/harness on :8000) and Retry, or open the UI from the server itself. A plain-HTTP LAN address can also be blocked by the browser as mixed content on an HTTPS page; \`?apiRoot=\` pins one host instead.`
+                : 'Start the API with `yarn start-rust` (repo root, /v1/harness on :8000), then reload. `yarn dev:frontend` is the Vite UI only; it does not start an API.'
         )
     );
 

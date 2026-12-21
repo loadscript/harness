@@ -15,13 +15,13 @@
 // `VITE_HARNESS_API`), the client dials this ABSOLUTE chain instead, in order, and
 // keeps the first entry that answers `GET <root>/health`:
 //
-//   1. `http://localhost:5000/v1/harness`  — the service gateway on THIS machine
-//      (the machine viewing the page), which is the normal dev host;
-//   2. `http://127.0.0.1:5000/v1/harness`  — the same gateway, IPv4 spelling;
-//   3. `http://192.168.50.109:5000/v1/harness` — the standard LAN host.
+//   1. `http://localhost:8000/v1/harness`  — the typecrate services gateway on THIS machine
+//      (the machine viewing the page), which is the normal dev host (`yarn start-rust`);
+//   2. `http://127.0.0.1:8000/v1/harness`  — the same gateway, IPv4 spelling;
+//   3. `http://192.168.50.109:8000/v1/harness` — the standard LAN host.
 //
 // WHY BOTH LOOPBACK SPELLINGS: the service gateway binds `0.0.0.0` (IPv4 only,
-// packages/underload/service/src/server/start.ts), while a browser resolves
+// packages/typecrate/services/src/bin/server.rs), while a browser resolves
 // `localhost` to `::1` FIRST on Windows (measured in this repo — see
 // ./vite-proxy.ts `DEV_SERVER_HOST`). A `localhost`-only candidate therefore
 // refused connections on a machine whose gateway was up and listening on IPv4,
@@ -46,23 +46,23 @@
 //     plain HTTP. Browsers exempt `localhost`/`127.0.0.1` (potentially
 //     trustworthy), but Chrome blocks an HTTPS page fetching a plain-HTTP LAN
 //     address, so entry 3 needs relaxed mixed-content blocking or an
-//     HTTPS-terminating proxy in front of :5000. The chain degrades honestly: a
+//     HTTPS-terminating proxy in front of :8000. The chain degrades honestly: a
 //     blocked candidate simply fails the probe and the next one is tried.
 //
-// These constants mirror the monorepo's `config/environment` (`src/host.ts`,
-// `src/port.ts`). That package is not published to npm and this package is
-// published standalone, so the values are restated here (the same convention the
-// `distribution/*` UIs use) and named identically to stay greppable.
+// The host constant mirrors the monorepo's `config/environment` (`src/host.ts`).
+// That package is not published to npm and this package is published standalone,
+// so the values are restated here (the same convention the `distribution/*` UIs
+// use) and named identically to stay greppable.
 import { isPagesHostname } from '../shared';
 
 // Standard local area network host name (config/environment/src/host.ts).
 export const LOCAL_AREA_NETWORK_HOST_NAME = '192.168.50.109';
 
-// The @underload/service gateway port — the ONLY port clients dial there
-// (config/environment/src/port.ts `LOCAL_AREA_NETWORK_DATABASE_PORT`). The
-// harness endpoint declares no port of its own, so `/v1/harness` is served by
-// that gateway (see ../server/endpoint/harness/service-route.ts).
-export const LOCAL_AREA_NETWORK_DATABASE_PORT = 5000;
+// The @typecrate/services gateway port: its default listener is `0.0.0.0:8000`
+// (packages/typecrate/services/src/bin/server.rs), and the discovered
+// `harness-route.rs` mounts the typecrate harness at `/v1/harness` there. Root
+// `yarn start-rust` runs that gateway.
+export const TYPECRATE_SERVICES_PORT = 8000;
 
 // The canonical service mount. Mirrors `SERVICE_MOUNT` in ../server/api.ts, which
 // this bundle must not import at runtime (the client barrel stays server-free).
@@ -72,7 +72,7 @@ export const HARNESS_SERVICE_MOUNT = '/v1/harness';
 // with no trailing slash, so `${root}/health` and `${root}/sessions` concatenate
 // exactly like every other API root (./api.ts `normalizeApiRoot`).
 const serviceRoot = (host: string): string =>
-    `http://${host}:${LOCAL_AREA_NETWORK_DATABASE_PORT}${HARNESS_SERVICE_MOUNT}`;
+    `http://${host}:${TYPECRATE_SERVICES_PORT}${HARNESS_SERVICE_MOUNT}`;
 
 // The static-host chain, in probe order. Every entry is a full API root, so a
 // caller may use one directly (a `?apiRoot=` naming one of these is trusted: it is

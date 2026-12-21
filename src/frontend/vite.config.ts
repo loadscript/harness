@@ -5,14 +5,14 @@
 //     may serve statically (see ../server/start.ts `staticRoot`).
 //   - `yarn dev:frontend` runs ONLY Vite. It never imports or starts the harness
 //     server; the API is expected to already be running, normally as the
-//     @underload/service gateway on :5000 (`yarn start-service` at the repo root).
+//     @typecrate/services gateway on :8000 (`yarn start-rust` at the repo root).
 //   - `yarn preview:frontend` serves the built UI with the same `/v1/harness` proxy.
 //
 // The UI is a browser client only: it calls the API, and the server owns every
 // harness. Both dev and preview therefore forward the client's canonical
 // `/v1/harness` path (REST and the `harness.v1` WebSocket upgrade alike, via
-// `ws: true`) onto `HARNESS_DEV_API` (default: the service mount
-// `http://127.0.0.1:5000/v1/harness`). A page-level `?apiRoot=` or a build-time
+// `ws: true`) onto `HARNESS_DEV_API` (default: the typecrate services mount
+// `http://127.0.0.1:8000/v1/harness`). A page-level `?apiRoot=` or a build-time
 // `VITE_HARNESS_API` still replaces this default at runtime; see
 // src/frontend/api.ts `resolveApiRoot`. The legacy `/api` rewrite is gone: the
 // contract has one root, and the dev proxy must not pretend otherwise.
@@ -88,8 +88,8 @@ export default defineConfig({
         sourcemap: true
     },
     // Vite only. The harness API is a separate process: normally the
-    // @underload/service gateway on :5000 (`yarn start-service`). This dev server
-    // answers the UI and proxies its `/api` calls; it never starts a server.
+    // @typecrate/services gateway on :8000 (`yarn start-rust`). This dev server
+    // answers the UI and proxies its `/v1/harness` calls; it never starts a server.
     // `host: '::'` is the LAN opt-in (R7/R11) and a dual-stack wildcard, so the
     // same listener answers `localhost` (::1), `127.0.0.1` and the LAN IPv4
     // address.

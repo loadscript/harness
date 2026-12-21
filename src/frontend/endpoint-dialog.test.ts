@@ -231,8 +231,8 @@ type Call = { url: string; method: string; body: unknown; raw?: string };
 //
 // `browser` is an optional layer IN FRONT of the shared double. The double reduces every
 // request to the configured fixture mount (`stripOrigin`), which is exactly what hides a
-// static-host deployment: the client dials `http://localhost:5000/v1/harness/health` and
-// `http://127.0.0.1:5000/v1/harness/health` as the SAME `/api/health` route. A Pages test
+// static-host deployment: the client dials `http://localhost:8000/v1/harness/health` and
+// `http://127.0.0.1:8000/v1/harness/health` as the SAME `/api/health` route. A Pages test
 // therefore answers or rewrites on the URL the browser actually sent — a `Response` to
 // settle it, a string to hand the double a different URL, `undefined` to pass it through.
 const stub = (

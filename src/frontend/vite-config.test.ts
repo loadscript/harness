@@ -139,8 +139,8 @@ describe('vite API proxy', () => {
 
         expect(route.target).toBe(mount.target);
         expect(route.changeOrigin).toBe(true);
-        expect(DEFAULT_DEV_API).toBe('http://127.0.0.1:5000/v1/harness');
-        expect(route.target).toBe('http://127.0.0.1:5000');
+        expect(DEFAULT_DEV_API).toBe('http://127.0.0.1:8000/v1/harness');
+        expect(route.target).toBe('http://127.0.0.1:8000');
 
         // The realtime plane is part of the dev workflow: without `ws` the REST reads
         // work and the socket silently 404s at Vite.
@@ -149,7 +149,7 @@ describe('vite API proxy', () => {
         // The outgoing Origin must equal the target origin; with changeOrigin
         // rewriting Host, Host/Origin stay paired for a downstream hop. The harness
         // itself has no Origin gate and accepts either pair.
-        expect(route.headers).toEqual({ origin: 'http://127.0.0.1:5000' });
+        expect(route.headers).toEqual({ origin: 'http://127.0.0.1:8000' });
 
         // The browser dials the canonical path and the target's mount is the service
         // mount, so the canonical deployment is an identity rewrite. A query string
@@ -202,10 +202,10 @@ describe('the generic dev-server port', () => {
         // The rest of the dev server is untouched: one canonical `/v1/harness`
         // proxy route with the default target, Host header rewrite and WS upgrade.
         expect(resolved.server.proxy?.[API_PROXY_KEY]).toMatchObject({
-            target: 'http://127.0.0.1:5000',
+            target: 'http://127.0.0.1:8000',
             changeOrigin: true,
             ws: true,
-            headers: { origin: 'http://127.0.0.1:5000' }
+            headers: { origin: 'http://127.0.0.1:8000' }
         });
 
         // Preview keeps the old behavior: loopback, port 5180, non-strict

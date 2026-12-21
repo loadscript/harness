@@ -497,7 +497,7 @@ describe('the saved server URL', () => {
 //      build-time) and moves REST + WebSocket together;
 //   2. it is strictly in-memory: no generic (and therefore no host-app) storage
 //      key is read or written, so a plain Harness UI page keeps its ladder.
-// The Pages-host half (no :5000 probe after a pin) is in ./api-static-host.test.ts.
+// The Pages-host half (no :8000 probe after a pin) is in ./api-static-host.test.ts.
 
 describe('pinApiRoot', () => {
     it('pins an absolute root over query/saved/injected/build-time and moves REST and WS together', async () => {

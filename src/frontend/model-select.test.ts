@@ -383,7 +383,7 @@ it('edits per-agent models, preserving the map and dropping removed keys', async
 it('saves harness model changes against the stored map the dialog renders from', async () => {
     // The state the SERVER holds. Only the identified read publishes it; the boot card never
     // sees it, and a PATCH replaces it with exactly what arrives (omitted = kept).
-    let stored: Record<string, string> = { instruct: 'makora/ds4-flash', summarizer: 'other/model' };
+    let stored: Record<string, string> = { instruct: 'sail/ds4-flash', summarizer: 'other/model' };
     const patches: Record<string, unknown>[] = [];
 
     vi.stubGlobal(
@@ -421,11 +421,11 @@ it('saves harness model changes against the stored map the dialog renders from',
     await flush();
     await flush();
 
-    // The dropdown shows the stored override the reader reported — `makora/ds4-flash`, not the
+    // The dropdown shows the stored override the reader reported — `sail/ds4-flash`, not the
     // fallback — purely from the dialog's open read. Nothing has been written yet.
     openDeck();
     await flush();
-    expect(modelSelects()[0].value).toBe('makora/ds4-flash');
+    expect(modelSelects()[0].value).toBe('sail/ds4-flash');
     expect(patches).toEqual([]);
 
     // --- R1 + R2: clear Instruct's override by choosing the default option -----------------

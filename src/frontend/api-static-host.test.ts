@@ -168,9 +168,9 @@ describe('the Pages host', () => {
         // Windows browser prefers ::1 for `localhost`), and the LAN host last so a
         // machine with its own server never reads a stale shared transcript.
         expect([...STATIC_API_CANDIDATES]).toEqual([
-            'http://localhost:5000/v1/harness',
-            'http://127.0.0.1:5000/v1/harness',
-            `http://${LOCAL_AREA_NETWORK_HOST_NAME}:5000/v1/harness`
+            'http://localhost:8000/v1/harness',
+            'http://127.0.0.1:8000/v1/harness',
+            `http://${LOCAL_AREA_NETWORK_HOST_NAME}:8000/v1/harness`
         ]);
         expect(LOCAL_AREA_NETWORK_HOST_NAME).toBe('192.168.50.109');
     });
@@ -368,16 +368,16 @@ describe('a pinned root on a Pages host', () => {
 // The additive in-memory pin (S-T2) — the Chat host app's own root on Pages
 // ---------------------------------------------------------------------------
 //
-// The generic chain above targets the :5000 gateway and must keep doing so when
+// The generic chain above targets the :8000 gateway and must keep doing so when
 // nothing pins. These tests are the OPPOSITE half of ./api.test.ts: a host app
 // (standalone Chat) resolves its OWN root and pins it before the first request,
-// so a Pages page must not later be "helped" by probing :5000 and silently
+// so a Pages page must not later be "helped" by probing :8000 and silently
 // replacing that root. `pinApiRoot` clears the chain; `ensureApiRoot` then
 // returns immediately and `apiRootCandidates` stops advertising the old hosts.
 
 describe('pinApiRoot on a Pages host', () => {
     it('replaces the chain before the probe and makes ensureApiRoot a no-op', async () => {
-        // The first :5000 gateway WOULD answer, which is what makes the empty
+        // The first :8000 gateway WOULD answer, which is what makes the empty
         // `calls` assertion meaningful: the probe was disabled, not merely failed.
         const calls = stubGateways([STATIC_API_CANDIDATES[0]]);
         const module = await import('./api');
@@ -419,7 +419,7 @@ describe('pinApiRoot on a Pages host', () => {
         expect(calls).toEqual([`${STATIC_API_CANDIDATES[0]}/health`, `${live}/health`]);
     });
 
-    it('sends REST traffic to the pin and leaves every :5000 candidate untouched', async () => {
+    it('sends REST traffic to the pin and leaves every :8000 candidate untouched', async () => {
         // The stub answers only the generic candidate; the pin names a different
         // host, so a request that still went to the chain would SUCCEED and fail
         // the call assertion below.

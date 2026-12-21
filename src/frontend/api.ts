@@ -561,7 +561,7 @@ export const apiRootCandidates = (): readonly string[] => staticCandidates ?? []
 //     binding).
 //   - the static-host chain is CLEARED, so a later `ensureApiRoot` /
 //     `loadBootstrap` on a Pages host returns immediately instead of probing the
-//     generic local/LAN :5000 candidates and replacing the pin. `ensureApiRoot`
+//     generic local/LAN :8000 candidates and replacing the pin. `ensureApiRoot`
 //     treats `undefined` candidates as "this root is explicit" (see its guard).
 //     No request is made by the pin itself or by that later call.
 //   - NOTHING is persisted: neither the generic `API_ROOT_STORAGE_KEY` nor any
@@ -595,7 +595,7 @@ export const pinApiRoot = (value: string): string => {
 
     // Clearing the chain is what makes the pin final for the static-host path:
     // `ensureApiRoot` returns `API_ROOT` without a probe when candidates are
-    // `undefined`, and `apiRootCandidates()` stops advertising the replaced :5000
+    // `undefined`, and `apiRootCandidates()` stops advertising the replaced :8000
     // chain to the offline pane. The exported `STATIC_API_CANDIDATES` constant in
     // ./deployment.ts is deliberately untouched.
     staticCandidates = undefined;
