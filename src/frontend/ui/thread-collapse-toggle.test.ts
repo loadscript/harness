@@ -186,12 +186,14 @@ describe('block footer collapse chevron (R5/T7)', () => {
         expect([...turn.element.children].map((node) => node.className)).toEqual([
             'tile-select',
             'tile-transcript-action',
-            'tile-body'
+            'tile-body',
+            'activity-ring'
         ]);
         expect([...tile.children].map((node) => node.className)).toEqual([
             'thread-select',
             'thread-transcript-action',
-            'thread-body'
+            'thread-body',
+            'activity-ring'
         ]);
     });
 

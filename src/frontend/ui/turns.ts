@@ -265,6 +265,9 @@ import type { ActionRequestCard } from './action-request';
 // constant keeps the "cannot attribute this stream" sentinel in ONE place, so the
 // tile and its section resolve to the same neutral tone.
 import { UNNAMED_AGENT_PLACEHOLDER, paintAgentColor } from './agent-color';
+// Shared fixed-mask + transform-rotor DOM for compact tile/thread rings. State
+// writers below remain data-attribute writers; this helper only supplies DOM.
+import { mountActivityRing } from './activity-ring';
 // Compact conversation-scoped agent labels (`RH1`, `RH2`, …): the visible agent
 // identity in a block header. Raw agent ids never reach the DOM as text (R2/R3);
 // the board seeds each turn's allocator from the turns before it, so numbering is
@@ -5077,6 +5080,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         const transcriptAction = actionBar.element;
 
         card.append(select, transcriptAction, body);
+        // Mount last so the decorative absolute node never becomes part of the
+        // header → action → body anatomy asserted by the transcript layout tests.
+        mountActivityRing(card);
 
         // --- per-turn state ------------------------------------------------
         let state: TurnState = 'queued';
@@ -7296,6 +7302,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             const transcriptButton = actionBar.transcriptButton;
 
             tile.append(select, transcriptAction, body);
+            // Mount last: the host keeps its exact header → action → body order,
+            // with the hidden ring as the trailing absolute decoration.
+            mountActivityRing(tile);
 
             // R18: the row holds ONLY its own card now. The descendant rows that used to be
             // appended after the tile inside a per-entry `.thread-children` host are flat

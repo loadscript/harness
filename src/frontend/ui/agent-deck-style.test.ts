@@ -146,11 +146,10 @@ it('keeps every card surface opaque so covered cards do not show through', () =>
 });
 
 it('keeps the ring working and adds no animation', () => {
-    // The activity ring is geometry-independent: it keeps its non-blocking
-    // pointer-events:none, which is what still lets a strip click through.
-    expect(blockOf(".agent-tile[data-activity='active']::before {")).toContain(
-        'pointer-events: none'
-    );
+    // The activity ring is geometry-independent: its outer mask and rotor both
+    // keep non-blocking pointer-events:none, so a strip click still passes through.
+    expect(blockOf('.activity-ring {')).toContain('pointer-events: none');
+    expect(blockOf('.activity-ring-rotor {')).toContain('pointer-events: none');
 
     // Nothing in the deck rules animates or transitions position, so reduced motion
     // needs no extra rule for it (the existing ring reduced-motion rule stays).

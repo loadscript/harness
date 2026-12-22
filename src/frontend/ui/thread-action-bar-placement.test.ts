@@ -182,14 +182,16 @@ describe('one action bar at the top of an expanded conversation (R2)', () => {
         // still the HEAD's, because the bar belongs to the conversation.
         expect(board.expanded()?.id()).toBe('turn-3');
         expect(visibleBars(board)).toEqual([headBar]);
-        // Anatomy: header → bar → body, so the bar is the first thing under the thread
-        // header and ABOVE every entry body of the card (the user's "it should be at the
-        // top"). The node is a direct child of the head exchange's tile, i.e. it scrolls
-        // with the conversation instead of sticking to the viewport.
+        // Functional anatomy: header → bar → body, with the fixed activity ring as
+        // the trailing absolute decoration. The bar is the first thing under the
+        // thread header and ABOVE every entry body of the card (the user's "it
+        // should be at the top"). It scrolls with the conversation instead of
+        // sticking to the viewport.
         expect([...head.children].map((node) => node.className)).toEqual([
             'tile-select',
             'tile-transcript-action',
-            'tile-body'
+            'tile-body',
+            'activity-ring'
         ]);
         for (const body of card.querySelectorAll<HTMLElement>('.tile-body')) {
             expect(headBar.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

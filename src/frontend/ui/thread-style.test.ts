@@ -107,8 +107,8 @@ it('gives a nested block the same surface and agent outline as a main block', ()
         'border-color: var(--border-strong)'
     );
     expect(
-        blockOf(":is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting']::before,")
-    ).toContain('animation: agent-ring-spin 900ms linear infinite');
+        blockOf(":is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting'] > .activity-ring,")
+    ).toContain('display: block');
 
     // No per-structure duplicate survives (that duplication is what drifted).
     expect(rules).not.toContain('.thread-row:not(.is-expanded)[data-state=');

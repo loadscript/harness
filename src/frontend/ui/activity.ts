@@ -53,11 +53,12 @@
 // Cross-references:
 //   - src/frontend/main.ts — live frames, terminal frames, polling, reset
 //   - src/frontend/ui/agents.ts — `data-activity` / `aria-busy` on the tile
-//   - src/frontend/styles.css — `@property --agent-ring-angle`, the ring
+//   - src/frontend/styles.css — `.activity-ring` / `.activity-ring-rotor`
 //
-// The style reference is distribution/comfy-dashboard global.ts:69-105: a
-// conic-gradient arc rotated by a registered custom property and masked into a 1px
-// ring.
+// The ring keeps the conic-gradient appearance used by distribution/comfy-dashboard
+// global.ts:69-105, but ui/activity-ring.ts separates its fixed 1px mask from a
+// transform-only rotor so the running state does not repaint an animated custom
+// property every frame.
 
 import type { HarnessEvent, SessionTurn } from '../../server/protocol';
 import type { TurnDisplay, TurnDisplayOp, TurnSection } from '../../shared/turn-display';

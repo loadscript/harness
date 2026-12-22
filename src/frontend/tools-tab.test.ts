@@ -72,20 +72,22 @@
 //     it never sits on a row that later succeeded. The PLUGINS pane wears the identical figure
 //     (`./plugins-tab.test.ts`), and its old footer sentence is cleared rather than written;
 //   - the tick box (`input.tool-tab-enable`) is GONE: no `checked`, no `is-on`/`is-off`
-//     class, no `Enable <tool>`/`Disable <tool>` label. A row that is not switchable keeps
-//     its explanation on the TILE as an `aria-disabled` + `data-locked="<reason>"` pair plus
-//     the existing `title` — never the `disabled` attribute, because the tile stays focusable
-//     and the info mark must still open the dialog;
-//   - a row whose server states NO enablement (`enabled === undefined`) falls back: the tile
-//     opens the dialog like it always did, and the row still gets its info mark. A DIRECT
-//     listing (no conversation bound, so `setToolEnabled` has nowhere to write) falls back the
-//     same way — the tile is never a click that silently does nothing.
+//     class, no `Enable <tool>`/`Disable <tool>` label. A row explicitly marked
+//     `switchable: false` is the one unavailable row shape: its main tile is natively disabled,
+//     retains `aria-disabled`, carries `data-locked="unavailable"`, and keeps the server's
+//     availability hint in its title. A press is a no-op (neither PATCH nor runner), while the
+//     sibling info button stays enabled and still opens the details/runner;
+//   - a row whose server states NO enablement (`enabled === undefined`) remains the older,
+//     generic fallback: `data-locked="no-enablement"` + `aria-disabled`, but the tile is not
+//     natively disabled and still opens the dialog like it always did. A DIRECT listing (no
+//     conversation bound, so `setToolEnabled` has nowhere to write) falls back the same way.
 //
-// R5 (this pass) — EVERY registered tool is switchable for this conversation:
+// R5 (this pass) — EVERY REGISTERED tool is switchable for this conversation:
 //   - the `protected` lock reason and the `running` lock reason are GONE from the pane's
-//     vocabulary. `data-locked` now names only `writing` (this tile's own PATCH), `offline` (no
-//     transport) and `no-enablement` (a server that reported no figure), and the same sentence
-//     pair is pinned in ./compact-ui.test.ts;
+//     vocabulary. `data-locked` names `writing` (this tile's own PATCH), `offline` (no transport),
+//     `no-enablement` (an older server omitted a figure), and the distinct `unavailable` fact for
+//     `switchable: false`; the shared locked/disabled CSS sentence pair remains pinned in
+//     ./compact-ui.test.ts;
 //   - a `visibility: 'core'` name (`write`) and the pending-only `toolCancel` toggle exactly like
 //     any other row: the tile is not `aria-disabled`, the press sends the PATCH, and the shared
 //     double answers it 200 — `protected` is the wire's UNREGISTER axis now, not a refusal;
@@ -1712,7 +1714,7 @@ it('switches a harness-owned core row and a pending-only control, because `prote
 
     // `name:pressed:aria-disabled:locked` for every row. Both tiles are PRESSED and NEITHER is
     // locked: the `protected` figure paints nothing, and `data-locked` has no value that applies
-    // here (its whole vocabulary is `writing` / `offline` / `no-enablement`).
+    // here (its whole vocabulary is `writing` / `offline` / `no-enablement` / `unavailable`).
     expect(
         [...document.querySelectorAll<HTMLElement>('.tool-tab-row')].map((node) => {
             const tile = node.querySelector<HTMLButtonElement>('.tool-tab-button')!;
@@ -1762,6 +1764,11 @@ it('switches a harness-owned core row and a pending-only control, because `prote
     expect(toolTile('toolCancel').dataset.enabled).toBe('false');
     expect(toolTile('toolCancel').getAttribute('aria-pressed')).toBe('false');
     expect(toolTile('toolCancel').getAttribute('aria-disabled')).toBeNull();
+    expect(toolTile('toolCancel').dataset.locked).toBeUndefined();
+    expect(toolTile('toolCancel').disabled).toBe(false);
+    expect(toolTile('toolCancel').title).toBe(DISABLED_TITLE);
+    // The normal toggle never borrowed the runner route: the tile wrote, and no modal opened.
+    expect(document.querySelector('.dialog')).toBeNull();
     // Withheld names stop reporting `origin: 'discovered'`, the way the server re-derives them:
     // `discovered` is an ENABLED name this session did not declare.
     expect(config.toolRows().map((row) => [row.name, row.enabled, row.protected, row.origin])).toEqual([
@@ -1896,11 +1903,11 @@ it('renders a brand-new session with every tile on, and switches one of them wit
 // Both paint the same `enabled: false` figure, and both are togglable: the pane has no field to
 // tell them apart and invents no second state for them (the tooltip names both possibilities).
 //
-// What is pinned is the pane's own figures, NOT a translation of them: every tile PRESSABLE
-// (`main.ts` `toolRowEnabled` is the row's `enabled` and nothing else), the two withheld rows
-// painted OFF, and NO tile locked — `toolSwitchLockOf` has no reason that applies to a fresh
-// conversation, so the ten harness-owned tiles carry neither `aria-disabled` nor `data-locked`.
-// That is the other half of the original complaint: pressing `delegate` used to produce a refusal.
+// What is pinned is the pane's own figures, NOT a translation of them: every REGISTERED tile
+// remains pressable (`main.ts` `toolRowEnabled` is the row's `enabled` and nothing else), the two
+// withheld rows paint OFF, and no registered tile is locked. The two catalogued-only compiler rows
+// are the separate `switchable: false` unavailable shape. That is the other half of the original
+// complaint: pressing `delegate` used to produce a refusal.
 const hostRow = (name: string, over: Partial<SessionToolRowSeed> = {}): SessionToolRowSeed => ({
     name,
     group: 'Preset tools',
@@ -2060,15 +2067,19 @@ it('paints the measured 32-row payload, locks only the two non-switchable rows, 
     expect(painted.filter((row) => row.pressed !== 'true').map((row) => row.name)).toEqual(OFF_HOST_NAMES);
     // `data-enabled` (the green edge) and `aria-pressed` never disagree, on any of the 32 rows.
     expect(painted.filter((row) => row.edge !== row.pressed).map((row) => row.name)).toEqual([]);
-    // The only locked tiles are the two rows whose `switchable: false` says the PATCH route cannot
-    // operate on them. Every other registered row stays pressable, harness-owned names included.
+    // The only locked/ARIA-disabled tiles are the two rows whose `switchable: false` says the PATCH
+    // route cannot operate on them. They are also the ONLY natively disabled tiles, which is the
+    // visual state that separates them from ordinary off rows. Every other registered row stays
+    // pressable, harness-owned names included.
     expect(painted.filter((row) => row.locked !== undefined).map((row) => row.name)).toEqual(
         NON_SWITCHABLE_HOST_NAMES
     );
     expect(painted.filter((row) => row.disabled !== null).map((row) => row.name)).toEqual(
         NON_SWITCHABLE_HOST_NAMES
     );
-    expect(painted.filter((row) => row.isDisabledAttr).map((row) => row.name)).toEqual([]);
+    expect(painted.filter((row) => row.isDisabledAttr).map((row) => row.name)).toEqual(
+        NON_SWITCHABLE_HOST_NAMES
+    );
     expect(painted.filter((row) => row.locked === undefined).map((row) => row.name)).toEqual(
         MEASURED_SEEDS.map((seed) => seed.name)
             .filter((name) => !NON_SWITCHABLE_HOST_NAMES.includes(name))
@@ -2115,62 +2126,74 @@ it('paints the measured 32-row payload, locks only the two non-switchable rows, 
     expect(byClass('.harness-note', 'p').textContent).toBe('32 tools · the toolbox of this conversation');
 });
 
-// R2's direct regression: `toolCreate` stays catalogued as inventory, but its explicit
-// `switchable: false` stops the tile from sending the PATCH that the Rust server answers with
-// Unknown tool. The corner runner remains available exactly as every other row's does.
-it('does not PATCH a non-switchable inventory row and keeps its info control usable', async () => {
+// R8's direct regressions cover BOTH catalogued-but-unavailable names, not just one representative.
+// Each explicit `switchable: false` row stays listed with the server's exact off figure and hint,
+// while its main tile is a native no-op. The separate corner info button remains the runner route.
+it.each([
+    { name: 'toolCreate', capability: 'authoring a new tool body at runtime (the runtime compiler)' },
+    { name: 'toolRegistry', capability: 'compiling and registering a tool from editable source (the runtime compiler)' }
+])('keeps $name unavailable without PATCH or runner side effects, while its info button still opens', async ({ name, capability }) => {
     const { calls, config } = seededFetch([
-        hostRow('toolCreate', {
-            switchable: false,
-            availability: compilerAvailability(
-                'toolCreate',
-                'authoring a new tool body at runtime (the runtime compiler)'
-            )
-        }),
+        hostRow(name, { switchable: false, availability: compilerAvailability(name, capability) }),
         hostRow('read')
     ]);
 
-    expect(config.toolRows().find((row) => row.name === 'toolCreate')).toMatchObject({
+    // The fixture's exact server row first: both names are catalogued inventory, explicitly not
+    // switchable and therefore reported off. `read` proves the same list still carries a live row.
+    expect(config.toolRows().find((row) => row.name === name)).toEqual({
+        name,
+        group: 'Preset tools',
+        description: `${name} preset tool`,
+        tags: ['preset'],
+        visibility: 'searchable',
+        session_bound: false,
+        availability: { state: 'available', hint: compilerAvailability(name, capability).hint },
         enabled: false,
         switchable: false,
-        origin: 'catalogue'
+        session_id: 's1',
+        declared: false,
+        origin: 'catalogue',
+        protected: false,
+        source_available: false
     });
 
     await boot();
     openTools();
     await flush();
 
-    const tile = toolTile('toolCreate');
-    const info = toolInfo('toolCreate');
+    const tile = toolTile(name);
+    const info = toolInfo(name);
 
+    // The unavailable tile is exact in DOM state: off figure, explicit marker, ARIA state, native
+    // disabled treatment (styles.css `.tool-tab-button:disabled` supplies opacity 0.5 + not-allowed),
+    // and the server's own availability sentence remains the title hint.
     expect(tile.dataset.enabled).toBe('false');
     expect(tile.getAttribute('aria-pressed')).toBe('false');
     expect(tile.getAttribute('aria-disabled')).toBe('true');
-    expect(tile.dataset.locked).toBe('no-enablement');
-    expect(tile.title).toBe(
-        'this server does not support authoring a new tool body at runtime (the runtime compiler), so "toolCreate" cannot run here. The capability is on the port list; use the tools that are executable to make progress.'
-    );
+    expect(tile.dataset.locked).toBe('unavailable');
+    expect(tile.disabled).toBe(true);
+    expect(tile.title).toBe(compilerAvailability(name, capability).hint);
 
+    // The main tile is inert even against a synthetic dispatched event, so neither route may start.
     tile.click();
+    tile.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flush();
 
     expect(calls.filter((call) => call.method === 'PATCH')).toEqual([]);
-    expect(byClass('.dialog-title', 'h2').textContent).toBe('toolCreate');
+    expect(document.querySelector('.dialog')).toBeNull();
+    expect(info.getAttribute('aria-expanded')).toBe('false');
+    expect(info.dataset.open).toBeUndefined();
+
+    // The sibling info control is untouched by the main tile's native disabled state.
+    expect(info.disabled).toBe(false);
+    expect(info.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(info.getAttribute('aria-label')).toBe(`Details for ${name}`);
+    info.click();
+
+    expect(byClass('.dialog-title', 'h2').textContent).toBe(name);
     expect(info.getAttribute('aria-expanded')).toBe('true');
     expect(info.dataset.open).toBe('true');
     expect(markState(info)).toBe('idle:info');
-
-    // The tile's fallback proved the row is not dead; the corner control still owns its own
-    // dialog action after that dialog closes.
-    byClass('.dialog-close', 'button').click();
-    await flush();
-    expect(document.querySelector('.dialog')).toBeNull();
-
-    info.click();
-    await flush();
-    expect(byClass('.dialog-title', 'h2').textContent).toBe('toolCreate');
-    expect(info.getAttribute('aria-expanded')).toBe('true');
-    expect(info.dataset.open).toBe('true');
     expect(calls.filter((call) => call.method === 'PATCH')).toEqual([]);
 });
 

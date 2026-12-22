@@ -83,6 +83,9 @@ import { HIGHEST_RANK, LOWEST_RANK, isAgentRank, rankLabelOf, stepRank } from '.
 // Per-agent dropdowns show the catalogue alphabetically; the global dropdown in
 // main.ts keeps provider order, so the helper is intentionally only used here.
 import { sortModelIds } from './model-order';
+// One reusable fixed-mask/rotor DOM pair for every agent card. The host's
+// `data-activity` remains the only state written by activity repaints.
+import { mountActivityRing } from './activity-ring';
 // The row's drawn figures: @rightless/icons via the SVG STRING layer (`src/components/svg`),
 // deep-imported so the package barrel's React layer never enters this framework-free
 // bundle. Each constant is pure inner-SVG markup mounted with innerHTML into the decorative
@@ -954,6 +957,9 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
         });
 
         tile.append(top, rankRow, model, handle);
+        // The activity ring is host-mounted decoration, not imperative state:
+        // CSS reveals/grades it from the tile's existing `data-activity`.
+        mountActivityRing(tile);
         row.append(tile);
 
         // The select is the only control whose tab stop matters inside the model

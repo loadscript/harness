@@ -10690,16 +10690,20 @@ const toolSwitchTitleOf = (enabled: boolean, lock: ToolSwitchLock | undefined): 
 };
 
 // The lock marker a tile carries when its click cannot WRITE, in the reader's terms. The one
-// conversation-level lock comes from `toolSwitchLockOf`; the two extras are the states that helper
-// cannot see: `offline` is the transport (there is no server to answer), and `no-enablement` is a
-// row whose server never REPORTED an enablement figure, so there is no figure to invert.
+// conversation-level lock comes from `toolSwitchLockOf`; the three extras are the states that helper
+// cannot see. `offline` is the transport (there is no server to answer), `no-enablement` is a row
+// whose server never REPORTED an enablement figure, and `unavailable` is the stronger, explicit
+// server statement `switchable === false`: the row is catalogue inventory whose PATCH route cannot
+// operate.
 //
-// The marker says "this row's SWITCH is unavailable", never "this control is dead". A locked
-// tile keeps answering the press: the `writing` and `offline` tiles simply write nothing, and the
-// `no-enablement` tile falls back to opening the runner (`buildToolsTab`'s click guard) exactly as
-// its corner mark does. What the reader is being told is that no PATCH will follow — which is the
-// lie the old page told by looking switchable.
-type ToolLockMarker = ToolSwitchLock | 'offline' | 'no-enablement';
+// The markers say "this row's SWITCH is unavailable", never "this control is dead". `unavailable`
+// is the one lock that also disables the main tile itself, so neither a real press nor a directly
+// dispatched click can PATCH it or open its runner; its sibling info button remains the dialog
+// route. `writing`, `offline` and legacy `no-enablement` tiles keep answering the press and simply
+// write nothing (except `no-enablement`, which still falls back to the runner). That distinction is
+// the whole difference between an explicitly unsupported capability and an older server omitting a
+// figure: the former must not look like a live toggle at all.
+type ToolLockMarker = ToolSwitchLock | 'offline' | 'no-enablement' | 'unavailable';
 
 // The tooltip of a row that states no enablement at all. It says WHY the tile carries no figure
 // (the server never reported one), not that the tool is off — the same honesty rule that used to
@@ -10713,11 +10717,15 @@ const paintToolRowEnablement = (entry: ToolEnablement): void => {
 
     if (button === undefined) return;
 
-    // A session row can state a real enablement figure and STILL be non-switchable: its name is
-    // catalogue inventory, not a live registration (`switchable: false`). Keep the off figure the
-    // server stated, mark the tile with the existing locked/no-enablement affordance, and use the
-    // row's existing availability hint when it explains why. The click falls back to the runner
-    // below, so no PATCH is sent to a route that can only answer Unknown tool.
+    // Native disabled is safe here because the info button is a SIBLING, not a descendant: only
+    // the main tile stops looking and behaving like a control. Every other state below explicitly
+    // restores the enabled control, so a repaint can never leave an older unavailable row disabled.
+    button.disabled = entry.switchable === false;
+
+    // `switchable: false` is an explicit capability fact, not the legacy missing-figure case. Keep
+    // the figure the server stated, paint the stronger unavailable marker, retain aria-disabled for
+    // assistive technology, and put the server's availability hint in the existing title surface.
+    // The click handler below returns for this case, so no PATCH and no runner open from the tile.
     if (entry.switchable === false) {
         if (entry.enabled === undefined) {
             delete button.dataset.enabled;
@@ -10729,7 +10737,7 @@ const paintToolRowEnablement = (entry: ToolEnablement): void => {
             button.setAttribute('aria-pressed', enabled ? 'true' : 'false');
         }
 
-        button.dataset.locked = 'no-enablement';
+        button.dataset.locked = 'unavailable';
         button.setAttribute('aria-disabled', 'true');
         button.title = entry.availability?.hint ?? TOOL_NO_ENABLEMENT_TITLE;
 
@@ -11018,22 +11026,20 @@ const buildToolsTab = (entries: readonly ToolRowEntry[]): void => {
         button.addEventListener('click', () => {
             const cached = toolEntryOf(entry.name);
 
-            // Fallback, three ways: a row whose server states NO enablement has no figure to
-            // invert; a row explicitly marked non-switchable is inventory, not a registration the
-            // PATCH route can operate on; and a DIRECT (no conversation) listing has nothing to
-            // write a figure INTO — `setToolEnabled` bails on `configScope === undefined`, so a
-            // toggle there would be a click that silently does nothing. Each way keeps the
-            // tile's original behaviour and opens the runner: the pane is never a dead click,
-            // and its corner mark offers the same layer either way. The tools toggle is hidden
-            // until a conversation is bound, so the direct half is mostly catalogue fixtures'
-            // direct mode — but it is also exactly what a reader sees in the instant between
-            // clearing a conversation and the pane closing.
-            if (
-                cached === undefined ||
-                cached.switchable === false ||
-                cached.enabled === undefined ||
-                configScope === undefined
-            ) {
+            // An explicitly unavailable row is a true no-op. Native disabled suppresses ordinary
+            // pointer activation, and this guard also covers a synthetic event dispatched directly
+            // at the button. Its separate info sibling remains the only way to open the runner.
+            if (cached?.switchable === false) return;
+
+            // Fallback, two ways: a row whose server states NO enablement has no figure to invert;
+            // and a DIRECT (no conversation) listing has nothing to write a figure INTO —
+            // `setToolEnabled` bails on `configScope === undefined`, so a toggle there would be a
+            // click that silently does nothing. Each way keeps the tile's original behaviour and
+            // opens the runner: the pane is never a dead click, and its corner mark offers the same
+            // layer either way. The tools toggle is hidden until a conversation is bound, so the
+            // direct half is mostly catalogue fixtures' direct mode — but it is also exactly what a
+            // reader sees in the instant between clearing a conversation and the pane closing.
+            if (cached === undefined || cached.enabled === undefined || configScope === undefined) {
                 selectTool(entry, button);
 
                 return;
@@ -11044,9 +11050,9 @@ const buildToolsTab = (entries: readonly ToolRowEntry[]): void => {
             // single-flight guard `setToolEnabled` re-checks — and `!booted`, the transport state.
             // R5 dropped the other two guards here (`protected` and `running`): the route answers
             // 200 for a harness-owned name and for a conversation with work queued, so locking the
-            // press would have refused a write the server accepts. The tile is never `disabled`, so
-            // the guard has to live here as well: the reader can always press it, and pressing a
-            // locked tile costs the conversation no request.
+            // press would have refused a write the server accepts. These ordinary markers never set
+            // native `disabled`, so the guard has to live here as well: the reader can always press
+            // them, and pressing one costs the conversation no request.
             if (toolSwitchLockOf(cached) !== undefined || !booted) return;
 
             void setToolEnabled(entry.name, !(cached.enabled ?? false));

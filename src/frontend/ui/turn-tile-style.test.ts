@@ -176,44 +176,31 @@ it('clips the state word in both header states and colour-codes the measurement 
     expect(rules).not.toContain(":is(.tile, .thread-tile):not(.is-expanded)[data-state='cancelled']");
 });
 
-it('sweeps the agent activity ring around the active block, main or nested', () => {
-    const ring = blockOf(
-        ":is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting']::before,"
+it('reveals the shared fixed-mask rotor for waiting and streaming blocks only', () => {
+    const visibility = blockOf(
+        ":is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting'] > .activity-ring,"
     );
 
-    expect(ring).toContain('from var(--agent-ring-angle, 0deg)');
-    expect(ring).toContain('var(--accent) 330deg');
-    expect(ring).toContain('#b9cdff 360deg');
-    expect(ring).toContain('padding: 1px');
-    expect(ring).toContain('mask-composite: exclude');
-    expect(ring).toContain('pointer-events: none');
-    expect(ring).toContain('animation: agent-ring-spin 900ms linear infinite');
-
-    // R3: the SAME rule list covers `.thread-tile`, so a working child entry shows
-    // the ring the working main tile shows (the markup half of that parity is the
-    // mirrored `data-state` in ui/turns.ts). `blockOf` returns declarations only, so
-    // the selector list itself is asserted on the stylesheet text.
+    expect(visibility).toContain('display: block');
     expect(css).toContain(
-        ":is(.tile, .thread-tile):not(.is-expanded)[data-state='streaming']::before {"
+        ":is(.tile, .thread-tile):not(.is-expanded)[data-state='streaming'] > .activity-ring {"
     );
+    expect(blockOf('.activity-ring {')).toContain('mask-composite: exclude');
+    expect(blockOf('.activity-ring-rotor {')).toContain('animation: agent-ring-spin 900ms linear infinite');
+    expect(blockOf('@keyframes agent-ring-spin')).toContain('transform: rotate(1turn)');
 
-    // The shared keyframes and registered property are the consistency contract
-    // with `.agent-tile[data-activity='active']::before`.
-    expect(css).toContain('@keyframes agent-ring-spin');
-    expect(css).toContain('@property --agent-ring-angle');
-
-    // R4: a queued task is NOT spinning; only waiting/streaming animate, and a
-    // settled tile never does.
-    const ringSelectors = css.slice(
-        css.indexOf('/* Compact tile activity ring'),
-        css.indexOf("content: ''", css.indexOf('/* Compact tile activity ring'))
+    // One selector region states the complete running-state contract. Queued is
+    // retained, not running; terminal states must never reveal the rotor.
+    const selectors = css.slice(
+        css.indexOf(':is(.tile, .thread-tile):not(.is-expanded)[data-state=\'waiting\'] > .activity-ring'),
+        css.indexOf('{', css.indexOf(':is(.tile, .thread-tile):not(.is-expanded)[data-state=\'waiting\'] > .activity-ring'))
     );
-    expect(ringSelectors).not.toContain("[data-state='queued']");
-    expect(ringSelectors).toContain("[data-state='waiting']");
-    expect(ringSelectors).toContain("[data-state='streaming']");
-    expect(ringSelectors).not.toContain("[data-state='done']");
-    expect(ringSelectors).not.toContain("[data-state='error']");
-    expect(ringSelectors).not.toContain("[data-state='cancelled']");
+    expect(selectors).toContain("[data-state='waiting']");
+    expect(selectors).toContain("[data-state='streaming']");
+    expect(selectors).not.toContain("[data-state='queued']");
+    expect(selectors).not.toContain("[data-state='done']");
+    expect(selectors).not.toContain("[data-state='error']");
+    expect(selectors).not.toContain("[data-state='cancelled']");
 });
 
 it('lays the turns out as one plain full-width list with no timeline decoration', () => {
@@ -253,22 +240,18 @@ it('outlines the main tile in its agent colour and defaults to the neutral tone'
     expect(rules).not.toContain('.agent-role');
 });
 
-it('freezes the tile ring for reduced motion and outlines it under forced colors', () => {
+it('freezes the rotor for reduced motion and outlines hosts under forced colors', () => {
     expect(css).toMatch(
-        /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.tile\[data-state='streaming'\]::before[\s\S]*?animation: none !important;/
-    );
-    // R3: the nested ring freezes with it (same reduced-motion list).
-    expect(css).toMatch(
-        /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.thread-tile\[data-state='streaming'\]::before[\s\S]*?animation: none !important;/
+        /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.activity-ring-rotor,[\s\S]*?animation: none !important;/
     );
 
     // Forced colors: the grouped selector means a working CHILD gets the same
-    // system outline as a working main tile, and its ring is removed too.
+    // system outline as a working main tile, and every activity mount is retired.
     expect(css).toMatch(
         /@media \(forced-colors: active\)[\s\S]*?:is\(\.tile, \.thread-tile\):not\(\.is-expanded\)\[data-state='streaming'\] \{[\s\S]*?outline: 2px solid CanvasText;/
     );
     expect(css).toMatch(
-        /@media \(forced-colors: active\)[\s\S]*?:is\(\.tile, \.thread-tile\):not\(\.is-expanded\)\[data-state='streaming'\]::before \{[\s\S]*?display: none;/
+        /@media \(forced-colors: active\)[\s\S]*?:is\(\.tile, \.thread-tile\):not\(\.is-expanded\)\[data-state='streaming'\] > \.activity-ring \{[\s\S]*?display: none;/
     );
 });
 

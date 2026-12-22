@@ -1049,12 +1049,15 @@ describe('responsive thread action bar', () => {
         // identity `order: 0`, this line `order: 1; margin-left: auto`, meta `order: 2`
         // forced onto its own line) and no control floats over it any more.
         expect(turn.element.querySelector('.tile-header-action')).toBeNull();
-        // The card is exactly header → bar → body: the bar sits between them, so both of
-        // its actions are reachable without scrolling and vanish with expansion.
+        // Functional children are header → bar → body, with the fixed activity
+        // ring trailing as absolute decoration: the bar sits between them, so
+        // both of its actions are reachable without scrolling and vanish with
+        // expansion.
         expect([...turn.element.children].map((node) => node.className)).toEqual([
             'tile-select',
             'tile-transcript-action',
-            'tile-body'
+            'tile-body',
+            'activity-ring'
         ]);
 
         // T26: the bar holds BOTH actions now, in the requested order — destructive first,
@@ -1385,7 +1388,8 @@ describe('responsive thread action bar', () => {
         expect([...(tile?.children ?? [])].map((node) => node.className)).toEqual([
             'thread-select',
             'thread-transcript-action',
-            'thread-body'
+            'thread-body',
+            'activity-ring'
         ]);
         expect([...(childBar?.children ?? [])].map((node) => node.className)).toEqual([
             'thread-delete',

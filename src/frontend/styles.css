@@ -1196,14 +1196,15 @@ body.is-resizing-rail {
 }
 
 /* The tile's toggle is INERT only while THIS BROWSER cannot write — `data-locked` names WHICH
-   reason (`writing` this row's own PATCH, `offline` no transport, `no-enablement` the server
-   reports no figure at all; main.ts `paintToolRowEnablement`). There is no `protected` and no
-   `running` twin: the session tool PATCH is write-anytime and switches every registered name, so
-   a harness-owned row and a working conversation look exactly like every other row here (R5).
-   The tile is never the `disabled` attribute: it has to stay focusable, and its corner info
-   control has to keep opening the dialog, so the state is the `aria-disabled` + `data-locked`
-   PAIR and the cursor says it out loud instead. `writing` keeps the progress cursor the busy
-   tick box used to carry. */
+   reason (`writing` this row's own PATCH, `offline` no transport, `no-enablement` an older server
+   that reported no figure, or `unavailable` the explicit `switchable: false` inventory fact;
+   main.ts `paintToolRowEnablement`). There is no `protected` and no `running` twin: the session
+   tool PATCH is write-anytime and switches every registered name.
+   `unavailable` is the only case that also sets the native `disabled` attribute, so the existing
+   `:disabled` rule below dims it and switches the cursor to not-allowed. Its info button is a
+   SIBLING in `.tool-tab-row`, so that sibling stays fully enabled and keeps opening the runner.
+   The other markers keep the tile focusable and answer the press with a no-op, which is why they
+   use the `aria-disabled` + `data-locked` pair instead. */
 .tool-tab-button[data-locked] {
     cursor: default;
 }
@@ -2849,7 +2850,7 @@ body.is-resizing-rail {
        fallback keeps a tile rendered without the component's paint usable. */
     z-index: var(--agent-deck-z, 1);
     /* The tile's own border is the dim track the activity ring sweeps around
-       (see .agent-tile[data-activity='active']::before). */
+       (see `.activity-ring` below). */
     border: 1px solid var(--border);
     border-radius: 10px;
     background: var(--bg-elevated);
@@ -3164,40 +3165,30 @@ body.is-resizing-rail {
 
 /* Activity on a hidden card is otherwise invisible under the deck; tint its strip
    label so a busy agent is still identifiable from the fan. The ring itself
-   (`.agent-tile[data-activity='active']::before`) is untouched. */
+   (`.activity-ring` below) is untouched. */
 .agent-tile[data-activity='active'] .agent-handle-name {
     color: var(--accent);
 }
 
-/* Agent activity ring --------------------------------------------------- */
-/* A conic-gradient arc sweeping around the tile border while the agent is active
-   in the current turn (distribution/comfy-dashboard global.ts:69-105 is the
-   reference pattern). @property makes the angle animatable; a browser without
-   support renders the static arc instead of losing the ring. The tile's own
-   border is the dim track.
+/* Activity ring --------------------------------------------------------- */
+/* The same conic sweep now uses a fixed outer mask and a real rotating rotor.
+   ui/activity-ring.ts mounts one `.activity-ring > .activity-ring-rotor` pair
+   per agent card and per compact turn/thread tile; styles.css alone decides
+   when the host state reveals it.
 
-   `aria-busy` on the tile (agents.ts/activity.ts) is the assistive signal; the
-   ring is decoration, so reduced motion can freeze it without losing meaning. */
+   Keeping the dual mask on the outer element preserves the host's rounded
+   rectangular shape. Only the inner rotor animates `transform`, so the running
+   affordance stays compositor-friendly instead of invalidating a registered
+   custom property (and therefore style/paint work) on every frame. */
 
-@property --agent-ring-angle {
-    syntax: '<angle>';
-    initial-value: 0deg;
-    inherits: false;
-}
-
-.agent-tile[data-activity='active']::before {
-    content: '';
+.activity-ring {
     position: absolute;
-    inset: -1px;
+    inset: 0;
+    display: none;
+    overflow: hidden;
     padding: 1px;
     border-radius: inherit;
-    background: conic-gradient(
-        from var(--agent-ring-angle, 0deg),
-        transparent 0deg,
-        transparent 250deg,
-        var(--accent) 330deg,
-        #b9cdff 360deg
-    );
+    pointer-events: none;
     -webkit-mask:
         linear-gradient(#fff 0 0) content-box,
         linear-gradient(#fff 0 0);
@@ -3206,14 +3197,42 @@ body.is-resizing-rail {
         linear-gradient(#fff 0 0) content-box,
         linear-gradient(#fff 0 0);
     mask-composite: exclude;
+}
+
+.activity-ring-rotor {
+    /* A centred 2x box is the smallest uniform overscan whose rotation covers
+       any host aspect ratio: its projection on either axis is always at least
+       the host's corresponding 1x side. The outer mask clips this back to the
+       1px border, and no idle/persistent `will-change` layer is requested. */
+    position: absolute;
+    inset: -50%;
+    background: conic-gradient(
+        from 0deg,
+        transparent 0deg,
+        transparent 250deg,
+        var(--accent) 330deg,
+        #b9cdff 360deg
+    );
     animation: agent-ring-spin 900ms linear infinite;
     pointer-events: none;
 }
 
 @keyframes agent-ring-spin {
     to {
-        --agent-ring-angle: 360deg;
+        transform: rotate(1turn);
     }
+}
+
+/* The agent deck ring sits one pixel outside the border, exactly where the old
+   `::before` sat. Compact tile/thread rings stay inside their own borders. */
+.agent-tile[data-activity='active'] > .activity-ring {
+    inset: -1px;
+    display: block;
+}
+
+:is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting'] > .activity-ring,
+:is(.tile, .thread-tile):not(.is-expanded)[data-state='streaming'] > .activity-ring {
+    display: block;
 }
 
 
@@ -4124,42 +4143,10 @@ body.is-resizing-rail {
 }
 
 /* Compact tile activity ring ------------------------------------------- */
-/* Same visual language as the agent row's working border
-   (`.agent-tile[data-activity='active']::before` above): a conic-gradient arc
-   swept by the shared `agent-ring-spin` keyframes and the shared
-   `--agent-ring-angle` property. One animation definition keeps a "working
-   tile" and a "working agent" in step. Drawn inside the tile's own 1px border
-   because the block clips (`overflow: hidden`) for its rounded corners; the ring
-   is decoration, so reduced motion freezes it at the static arc.
-   R3: grouped with `.thread-tile`, so a working MAIN task and a working CHILD
-   invoke the identical ring (the nested tile is `position: relative` for it).
-   R4: `queued` is deliberately absent — a retained task is not running, so it
-   must not spin (the marker stays neutral until the server advances it). */
-:is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting']::before,
-:is(.tile, .thread-tile):not(.is-expanded)[data-state='streaming']::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    padding: 1px;
-    border-radius: inherit;
-    background: conic-gradient(
-        from var(--agent-ring-angle, 0deg),
-        transparent 0deg,
-        transparent 250deg,
-        var(--accent) 330deg,
-        #b9cdff 360deg
-    );
-    -webkit-mask:
-        linear-gradient(#fff 0 0) content-box,
-        linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-        linear-gradient(#fff 0 0) content-box,
-        linear-gradient(#fff 0 0);
-    mask-composite: exclude;
-    animation: agent-ring-spin 900ms linear infinite;
-    pointer-events: none;
-}
+/* The shared mask/rotor is revealed by the same compact-state contract used
+   before. Grouping `.tile` with `.thread-tile` keeps a working main task and a
+   working child identical. `queued` is deliberately absent: a retained task is
+   not running, so it must not spin. */
 
 /* T3 liveness honesty: a live run whose stream has gone SILENT ------------------
    A model composing a TOOL CALL emits no frames at all, so a streaming tile can be
@@ -4177,18 +4164,23 @@ body.is-resizing-rail {
    ring hosts from per-agent receipt stamps (ui/activity.ts `gradeActivityFromStamps`) and
    re-paints them from a clock, so `data-activity='quiet'|'silent'` below is now written —
    the compact control's own grade is styled above, next to its `='active'` rule. */
-:is(.tile, .thread-tile):not(.is-expanded)[data-quiet]::before,
-.agent-tile[data-activity='quiet']::before,
-.agent-tile[data-activity='silent']::before {
-    animation: none;
+:is(.tile, .thread-tile):not(.is-expanded)[data-quiet] > .activity-ring,
+.agent-tile[data-activity='quiet'] > .activity-ring,
+.agent-tile[data-activity='silent'] > .activity-ring {
     opacity: 0.5;
+}
+
+:is(.tile, .thread-tile):not(.is-expanded)[data-quiet] > .activity-ring > .activity-ring-rotor,
+.agent-tile[data-activity='quiet'] > .activity-ring > .activity-ring-rotor,
+.agent-tile[data-activity='silent'] > .activity-ring > .activity-ring-rotor {
+    animation: none;
 }
 
 /* Past the stronger threshold the arc recedes further: the longer the silence, the
    less the surface should advertise itself. Same fact as the meta line's `— the run
    is still working` phrasing, one step quieter in ink. */
-:is(.tile, .thread-tile):not(.is-expanded)[data-quiet='silent']::before,
-.agent-tile[data-activity='silent']::before {
+:is(.tile, .thread-tile):not(.is-expanded)[data-quiet='silent'] > .activity-ring,
+.agent-tile[data-activity='silent'] > .activity-ring {
     opacity: 0.3;
 }
 
@@ -8172,11 +8164,7 @@ svg.action-glyph {
    as a static bright arc (the animation is what is removed, not the state). */
 @media (prefers-reduced-motion: reduce) {
     .status-dot,
-    .tile[data-state='waiting']::before,
-    .tile[data-state='streaming']::before,
-    .thread-tile[data-state='waiting']::before,
-    .thread-tile[data-state='streaming']::before,
-    .agent-tile[data-activity='active']::before,
+    .activity-ring-rotor,
     .shell[data-rail-open='left'] .rail-left,
     .shell[data-rail-open='right'] .rail-right {
         animation: none !important;
@@ -8203,7 +8191,11 @@ svg.action-glyph {
         outline-offset: 1px;
     }
 
-    .agent-tile[data-activity='active']::before {
+    /* Match the visibility selectors below, not merely the low-specificity base:
+       forced colors must retire the real mount even when its host is active. */
+    .agent-tile[data-activity='active'] > .activity-ring,
+    :is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting'] > .activity-ring,
+    :is(.tile, .thread-tile):not(.is-expanded)[data-state='streaming'] > .activity-ring {
         display: none;
     }
 
@@ -8217,10 +8209,6 @@ svg.action-glyph {
         outline-offset: 1px;
     }
 
-    :is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting']::before,
-    :is(.tile, .thread-tile):not(.is-expanded)[data-state='streaming']::before {
-        display: none;
-    }
 }
 
 /* N3 actionRequest cards ----------------------------------------------------
