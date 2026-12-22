@@ -155,7 +155,7 @@ const descriptor = (overrides: Partial<HarnessDescriptor> = {}): HarnessDescript
 // enabled figure at all (and its tile falls back to opening the dialog; see the
 // `enabled === undefined` case pinned below). There is NO pinned-set field: every entry,
 // core tools included, is switchable, and the frontend reads no such figure.
-type WireTool = ToolDescriptor & { enabled: boolean };
+type WireTool = ToolDescriptor & { enabled: boolean; switchable?: boolean };
 
 // A harness-owned core entry. R5: `visibility: 'core'` is the UNREGISTER axis — it says the name
 // cannot be removed from this conversation's registry, and nothing else. The row ships enabled like
@@ -230,6 +230,7 @@ const sessionRow = (tool: WireTool, overrides: Partial<Omit<SessionToolRowSeed, 
     visibility: tool.visibility,
     session_bound: tool.sessionBound ?? false,
     enabled: tool.enabled,
+    switchable: tool.switchable ?? true,
     declared: false,
     protected: tool.visibility === 'core',
     source_available: false,
@@ -1681,6 +1682,7 @@ it('switches a harness-owned core row and a pending-only control, because `prote
             visibility: 'core',
             session_bound: true,
             enabled: true,
+            switchable: true,
             session_id: 's1',
             declared: false,
             origin: 'discovered',
@@ -1695,6 +1697,7 @@ it('switches a harness-owned core row and a pending-only control, because `prote
             visibility: 'searchable',
             session_bound: true,
             enabled: true,
+            switchable: true,
             session_id: 's1',
             declared: false,
             origin: 'discovered',
@@ -1908,13 +1911,34 @@ const hostRow = (name: string, over: Partial<SessionToolRowSeed> = {}): SessionT
     ...over
 });
 
+// The server's exact missing-capability hint for the two runtime-compiler rows. The state stays
+// `available` (the catalogue's closed state); the hint is the actionable sentence.
+const compilerAvailability = (name: string, capability: string): SessionToolRowSeed['availability'] => ({
+    state: 'available',
+    hint: `this server does not support ${capability}, so "${name}" cannot run here. The capability is on the port list; use the tools that are executable to make progress.`
+});
+
 // The 32 registrations of the measured keyless host, IN SERVER ORDER (registry order).
 const MEASURED_SEEDS: readonly SessionToolRowSeed[] = [
-    hostRow('toolRegistry'),
+    // Catalogued inventory only: this Rust build has no runtime compiler, so both rows are visible
+    // but non-switchable and off (the seed never spends a slot on an absent registration).
+    hostRow('toolRegistry', {
+        switchable: false,
+        availability: compilerAvailability(
+            'toolRegistry',
+            'compiling and registering a tool from editable source (the runtime compiler)'
+        )
+    }),
     hostRow('toolRequest', { visibility: 'core', declared: true }),
     hostRow('toolList'),
     hostRow('toolManage'),
-    hostRow('toolCreate'),
+    hostRow('toolCreate', {
+        switchable: false,
+        availability: compilerAvailability(
+            'toolCreate',
+            'authoring a new tool body at runtime (the runtime compiler)'
+        )
+    }),
     hostRow('records'),
     hostRow('tasks', { visibility: 'core', declared: true }),
     hostRow('profiles'),
@@ -1957,11 +1981,13 @@ const MEASURED_SEEDS: readonly SessionToolRowSeed[] = [
 // the UNREGISTER axis now. They are pinned as the names whose tile must NOT carry a lock marker.
 const HARNESS_OWNED_HOST_NAMES = ['delegate', 'edit', 'fetch', 'glob', 'grep', 'read', 'tasks', 'toolCancel', 'toolRequest', 'write'];
 
-// The two rows the payload holds off, one per flavor. `edit` is off through the gate, `textSummarize`
-// through the cap, and the pane paints the identical figure for both.
-const OFF_HOST_NAMES = ['edit', 'textSummarize'];
+// The four rows the payload holds off: two genuine switch flavors (`edit` withheld,
+// `textSummarize` beyond cap) and the two catalogued-only compiler rows, which are off because no
+// seed can enable an absent registration. The last two are also the only locked tiles.
+const NON_SWITCHABLE_HOST_NAMES = ['toolCreate', 'toolRegistry'];
+const OFF_HOST_NAMES = ['edit', 'textSummarize', ...NON_SWITCHABLE_HOST_NAMES];
 
-it('paints the measured 32-row payload with every tile pressable, the two off rows painted off, and no tile locked', async () => {
+it('paints the measured 32-row payload, locks only the two non-switchable rows, and keeps every tile’s figure exact', async () => {
     const { config } = seededFetch(MEASURED_SEEDS);
 
     // The payload first: the 32 rows the pane is about to paint, in server order, exactly as the
@@ -1969,11 +1995,11 @@ it('paints the measured 32-row payload with every tile pressable, the two off ro
     // between the enabled and the off figure — and every harness-owned name moved in this pass,
     // because `protected` stopped meaning "reported off" the moment the gate covered it.
     expect(config.toolRows().map((row) => `${row.name}:${String(row.enabled)}:${String(row.protected)}:${row.origin}`)).toEqual([
-        'toolRegistry:true:false:discovered',
+        'toolRegistry:false:false:catalogue',
         'toolRequest:true:true:catalogue',
         'toolList:true:false:discovered',
         'toolManage:true:false:discovered',
-        'toolCreate:true:false:discovered',
+        'toolCreate:false:false:catalogue',
         'records:true:false:discovered',
         'tasks:true:true:catalogue',
         'profiles:true:false:discovered',
@@ -2029,20 +2055,24 @@ it('paints the measured 32-row payload with every tile pressable, the two off ro
     });
 
     expect(painted).toHaveLength(32);
-    // The reader's complaint in one figure: the ONLY tiles that read as off are the two the payload
-    // holds off — one withheld, one beyond the cap. No harness-owned name is painted off any more.
+    // The four off tiles are exact: one withheld, one beyond the cap, and the two absent
+    // compiler rows. No other registered name is painted off.
     expect(painted.filter((row) => row.pressed !== 'true').map((row) => row.name)).toEqual(OFF_HOST_NAMES);
     // `data-enabled` (the green edge) and `aria-pressed` never disagree, on any of the 32 rows.
     expect(painted.filter((row) => row.edge !== row.pressed).map((row) => row.name)).toEqual([]);
-    // ...and the complaint that `delegate` errors when pressed: NO tile is locked. The vocabulary
-    // `data-locked` can hold is `writing` / `offline` / `no-enablement`, and none of the three
-    // describes a fresh conversation with a live server — so the marker and `aria-disabled` are
-    // absent on all 32 rows, the harness-owned ten included, and no tile takes `disabled`.
-    expect(painted.filter((row) => row.locked !== undefined).map((row) => row.name)).toEqual([]);
-    expect(painted.filter((row) => row.disabled !== null).map((row) => row.name)).toEqual([]);
+    // The only locked tiles are the two rows whose `switchable: false` says the PATCH route cannot
+    // operate on them. Every other registered row stays pressable, harness-owned names included.
+    expect(painted.filter((row) => row.locked !== undefined).map((row) => row.name)).toEqual(
+        NON_SWITCHABLE_HOST_NAMES
+    );
+    expect(painted.filter((row) => row.disabled !== null).map((row) => row.name)).toEqual(
+        NON_SWITCHABLE_HOST_NAMES
+    );
     expect(painted.filter((row) => row.isDisabledAttr).map((row) => row.name)).toEqual([]);
     expect(painted.filter((row) => row.locked === undefined).map((row) => row.name)).toEqual(
-        MEASURED_SEEDS.map((seed) => seed.name).sort((left, right) => left.localeCompare(right))
+        MEASURED_SEEDS.map((seed) => seed.name)
+            .filter((name) => !NON_SWITCHABLE_HOST_NAMES.includes(name))
+            .sort((left, right) => left.localeCompare(right))
     );
     // The ten harness-owned rows specifically: pressed (except the withheld `edit`), unlocked, and
     // named by the LIVE sentence — never "cannot be switched here".
@@ -2064,12 +2094,18 @@ it('paints the measured 32-row payload with every tile pressable, the two off ro
     expect(document.querySelectorAll('.tool-tab-info')).toHaveLength(32);
     expect(document.querySelectorAll('.tool-tab-enable')).toHaveLength(0);
 
-    // The two tooltip sentences, stated per row rather than counted: an enabled tile says the switch
-    // covers this conversation's agents and threads, an off tile says the same and names the two
-    // reasons a name can be off. A tile that claimed the harness holds the name is the lie this pass
-    // exists to remove, so the sentence is asserted verbatim for all 32 rows.
+    // The live tiles keep the two switch sentences; a non-switchable tile uses the server's own
+    // availability hint verbatim rather than inviting a PATCH that its `switchable` flag refuses.
     for (const row of painted) {
-        expect(row.title).toBe(OFF_HOST_NAMES.includes(row.name) ? DISABLED_TITLE : ENABLED_TITLE);
+        const seed = MEASURED_SEEDS.find((candidate) => candidate.name === row.name);
+
+        expect(row.title).toBe(
+            seed?.switchable === false
+                ? seed.availability?.hint
+                : OFF_HOST_NAMES.includes(row.name)
+                  ? DISABLED_TITLE
+                  : ENABLED_TITLE
+        );
     }
 
     // The row SET is A–Z (R5), and the head note counts what it renders — both halves of "32 rows"
@@ -2077,6 +2113,65 @@ it('paints the measured 32-row payload with every tile pressable, the two off ro
     // pane (`main.ts` `paintToolsHead` writes the count line).
     expect(painted.map((row) => row.name)).toEqual([...MEASURED_SEEDS.map((seed) => seed.name)].sort((left, right) => left.localeCompare(right)));
     expect(byClass('.harness-note', 'p').textContent).toBe('32 tools · the toolbox of this conversation');
+});
+
+// R2's direct regression: `toolCreate` stays catalogued as inventory, but its explicit
+// `switchable: false` stops the tile from sending the PATCH that the Rust server answers with
+// Unknown tool. The corner runner remains available exactly as every other row's does.
+it('does not PATCH a non-switchable inventory row and keeps its info control usable', async () => {
+    const { calls, config } = seededFetch([
+        hostRow('toolCreate', {
+            switchable: false,
+            availability: compilerAvailability(
+                'toolCreate',
+                'authoring a new tool body at runtime (the runtime compiler)'
+            )
+        }),
+        hostRow('read')
+    ]);
+
+    expect(config.toolRows().find((row) => row.name === 'toolCreate')).toMatchObject({
+        enabled: false,
+        switchable: false,
+        origin: 'catalogue'
+    });
+
+    await boot();
+    openTools();
+    await flush();
+
+    const tile = toolTile('toolCreate');
+    const info = toolInfo('toolCreate');
+
+    expect(tile.dataset.enabled).toBe('false');
+    expect(tile.getAttribute('aria-pressed')).toBe('false');
+    expect(tile.getAttribute('aria-disabled')).toBe('true');
+    expect(tile.dataset.locked).toBe('no-enablement');
+    expect(tile.title).toBe(
+        'this server does not support authoring a new tool body at runtime (the runtime compiler), so "toolCreate" cannot run here. The capability is on the port list; use the tools that are executable to make progress.'
+    );
+
+    tile.click();
+    await flush();
+
+    expect(calls.filter((call) => call.method === 'PATCH')).toEqual([]);
+    expect(byClass('.dialog-title', 'h2').textContent).toBe('toolCreate');
+    expect(info.getAttribute('aria-expanded')).toBe('true');
+    expect(info.dataset.open).toBe('true');
+    expect(markState(info)).toBe('idle:info');
+
+    // The tile's fallback proved the row is not dead; the corner control still owns its own
+    // dialog action after that dialog closes.
+    byClass('.dialog-close', 'button').click();
+    await flush();
+    expect(document.querySelector('.dialog')).toBeNull();
+
+    info.click();
+    await flush();
+    expect(byClass('.dialog-title', 'h2').textContent).toBe('toolCreate');
+    expect(info.getAttribute('aria-expanded')).toBe('true');
+    expect(info.dataset.open).toBe('true');
+    expect(calls.filter((call) => call.method === 'PATCH')).toEqual([]);
 });
 
 // R5 — the reader's words: "I noticed some tools like 'write' says 'Always in context for this

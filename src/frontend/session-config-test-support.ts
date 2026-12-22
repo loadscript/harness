@@ -122,8 +122,12 @@ export const sessionToolRow = (seed: SessionToolRowSeed, sessionId = 's1'): Sess
     const unregisterable = (seed.visibility ?? 'searchable') === 'core' || seed.pendingOnly === true;
     const isProtected = seed.protected ?? unregisterable;
     // Registered means ON by default; only the two false-flavors the kernel can produce make it
-    // false, and a seed that states `enabled` wins over both.
-    const enabled = seed.enabled ?? !(seed.withheld === true || seed.beyondCap === true);
+    // false, and a seed that states `enabled` wins over both. A non-switchable catalogued-only
+    // row is never seeded, so its realistic wire row is off unless a seed deliberately states it.
+    const switchable = seed.switchable ?? true;
+    const enabled =
+        seed.enabled ??
+        (switchable && seed.withheld !== true && seed.beyondCap !== true);
 
     return {
         name: seed.name,
@@ -137,6 +141,7 @@ export const sessionToolRow = (seed: SessionToolRowSeed, sessionId = 's1'): Sess
         // name (../shared/harness-api.ts `SessionToolSummary`), not the deployment's global switch.
         // The pane reads it and paints the tile from it, in both directions.
         enabled,
+        switchable,
         session_id: seed.session_id ?? sessionId,
         declared,
         origin: seed.origin ?? (seed.created === true ? 'created' : !declared && enabled ? 'discovered' : 'catalogue'),
@@ -280,6 +285,10 @@ export const sessionConfigDouble = (options: SessionConfigDoubleOptions = {}): S
         const row = toolRows().find((candidate) => candidate.name === name);
 
         if (row === undefined) return failure(`unknown tool '${name}'`, 404);
+
+        // The real PATCH gate rejects a catalogued-only inventory row before moving any switch,
+        // even though the row remains listed. The production pane prevents this call from `switchable`.
+        if (row.switchable === false) return failure(`Unknown tool "${name}" in session "${sessionId}".`, 404);
 
         // R5: this route has NO built-in refusal left. `protected` is the unregister axis, so a
         // `visibility: 'core'` name (`write`) and a pending-only control (`toolCancel`) answer 200

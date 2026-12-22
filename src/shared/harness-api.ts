@@ -2173,6 +2173,14 @@ export type SessionToolSummary = ToolSummary
      */
     enabled: boolean;
     /**
+     * Whether this conversation's enabled-only PATCH can operate on the row. True for every LIVE
+     * registration; false for a catalogued inventory row this server cannot register (currently the
+     * runtime-compiler pair `toolCreate` and `toolRegistry`). It is read from the same registration
+     * predicate as the PATCH gate, so the row cannot advertise a switch the route would answer with
+     * Unknown tool.
+     */
+    switchable: boolean;
+    /**
      * How it got into this session's toolbox: `created` is a name this session registered (it owns the source
      * revision and a created-tool slot), `discovered` is an ENABLED name this session did not declare - a
      * catalogue tool this conversation switched on through `toolRequest`, or one the server seeded on for a

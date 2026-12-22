@@ -6392,6 +6392,9 @@ let currentTool: ToolRowEntry | undefined;
 // this type) states none of them, and a row that states no enablement renders no switch.
 type ToolRowEntry = ToolDescriptor & {
     enabled?: boolean;
+    // Whether the row's enabled-only PATCH can operate. Optional because the global catalogue
+    // projection does not carry the session fact; every SESSION row states it.
+    switchable?: boolean;
     declared?: boolean;
     protected?: boolean;
     origin?: 'catalogue' | 'discovered' | 'created';
@@ -10624,7 +10627,12 @@ const toolEntryOf = (name: string): ToolRowEntry | undefined =>
 // The parameter is the ENABLEMENT figure, and only that. R5 (this pass) narrowed it: this painter
 // used to read `declared` and `protected` as well, and neither is a figure of the switch any more
 // (the rows carry them for the wire, not for this control).
-type ToolEnablement = { name: string; enabled?: boolean };
+type ToolEnablement = {
+    name: string;
+    enabled?: boolean;
+    switchable?: boolean;
+    availability?: ToolRowEntry['availability'];
+};
 
 // What the TILE STATES for one row: whether an agent in this conversation may call the name, from
 // the agents' next turn on. R5 (this pass): the row's own `enabled` figure is the whole truth. The
@@ -10704,6 +10712,29 @@ const paintToolRowEnablement = (entry: ToolEnablement): void => {
     const button = toolTabButtons.get(entry.name);
 
     if (button === undefined) return;
+
+    // A session row can state a real enablement figure and STILL be non-switchable: its name is
+    // catalogue inventory, not a live registration (`switchable: false`). Keep the off figure the
+    // server stated, mark the tile with the existing locked/no-enablement affordance, and use the
+    // row's existing availability hint when it explains why. The click falls back to the runner
+    // below, so no PATCH is sent to a route that can only answer Unknown tool.
+    if (entry.switchable === false) {
+        if (entry.enabled === undefined) {
+            delete button.dataset.enabled;
+            button.removeAttribute('aria-pressed');
+        } else {
+            const enabled = toolRowEnabled(entry);
+
+            button.dataset.enabled = enabled ? 'true' : 'false';
+            button.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        }
+
+        button.dataset.locked = 'no-enablement';
+        button.setAttribute('aria-disabled', 'true');
+        button.title = entry.availability?.hint ?? TOOL_NO_ENABLEMENT_TITLE;
+
+        return;
+    }
 
     // A row that states NO enablement (`enabled === undefined`, an older server or a fixture
     // modelling one) states NEITHER figure: inventing one would be a state the reader cannot
@@ -10987,16 +11018,22 @@ const buildToolsTab = (entries: readonly ToolRowEntry[]): void => {
         button.addEventListener('click', () => {
             const cached = toolEntryOf(entry.name);
 
-            // Fallback, two ways: a row whose server states NO enablement has no figure to
-            // invert, and a DIRECT (no conversation) listing has nothing to write a figure INTO
-            // — `setToolEnabled` bails on `configScope === undefined`, so a toggle there would
-            // be a click that silently does nothing. Either way the tile keeps the behaviour it
-            // always had and opens the runner: the pane is never a dead click, and its corner
-            // mark offers the same layer either way. The tools toggle is hidden until a
-            // conversation is bound, so the second half is mostly the catalogue fixtures'
+            // Fallback, three ways: a row whose server states NO enablement has no figure to
+            // invert; a row explicitly marked non-switchable is inventory, not a registration the
+            // PATCH route can operate on; and a DIRECT (no conversation) listing has nothing to
+            // write a figure INTO — `setToolEnabled` bails on `configScope === undefined`, so a
+            // toggle there would be a click that silently does nothing. Each way keeps the
+            // tile's original behaviour and opens the runner: the pane is never a dead click,
+            // and its corner mark offers the same layer either way. The tools toggle is hidden
+            // until a conversation is bound, so the direct half is mostly catalogue fixtures'
             // direct mode — but it is also exactly what a reader sees in the instant between
             // clearing a conversation and the pane closing.
-            if (cached === undefined || cached.enabled === undefined || configScope === undefined) {
+            if (
+                cached === undefined ||
+                cached.switchable === false ||
+                cached.enabled === undefined ||
+                configScope === undefined
+            ) {
                 selectTool(entry, button);
 
                 return;
@@ -11112,14 +11149,15 @@ const buildTools = (entries: readonly ToolRowEntry[]): void => {
 const sessionToolEntryOf = (row: SessionToolSummary): ToolRowEntry => ({
     ...toolRowOf(row),
     parameters: {},
-    // The three conversation facts, kept under their contract names so a reader of the row can
-    // trace them back to ../shared/harness-api.ts `SessionToolSummary`. Only `enabled` drives a
-    // control here: `declared` explains how the name got in, and `protected` is the UNREGISTER
-    // axis the DELETE route honours — neither is a switch reason (see `ToolRowEntry`).
+    // The conversation facts, kept under their contract names so a reader of the row can trace
+    // them back to ../shared/harness-api.ts `SessionToolSummary`. `enabled` states the figure and
+    // `switchable` states whether its PATCH route can operate; `declared` explains provenance and
+    // `protected` is the DELETE axis (see `ToolRowEntry`).
     declared: row.declared,
     protected: row.protected,
     origin: row.origin,
-    enabled: row.enabled
+    enabled: row.enabled,
+    switchable: row.switchable
 });
 
 // Every row of THIS conversation's toolbox, page by page. The head sentence is "N tools · the
