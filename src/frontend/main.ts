@@ -122,7 +122,17 @@ import type { DisplayStep, TurnDisplayOp, TurnSummary, TurnStepDetail, TurnBlock
 // `loadAgentPresetTexts`): the ONLY response that states an agent's preset
 // instruction text, because `GET /agents` rows are text-free summaries
 // (../shared/harness-api.ts:552-563).
-import type { AgentProfile, HarnessInstructionSummaryEntry, HarnessPendingTool, PluginSetting, PluginSummary, SessionSummary, SessionToolSummary, TaskReceipt, ToolDetail } from '../shared/harness-api';
+import type {
+    AgentProfile,
+    HarnessInstructionSummaryEntry,
+    HarnessPendingTool,
+    PluginSetting,
+    PluginSummary,
+    SessionSummary,
+    SessionToolSummary,
+    TaskReceipt,
+    ToolDetail
+} from '../shared/harness-api';
 // The display wire (T5) is the shell's DEFAULT surface: every fetch, every stream
 // and every submit below speaks `/views`, so no round trip on this path can carry a
 // recorded event. The raw client (./api.ts) stays imported for the catalogue routes
@@ -373,14 +383,7 @@ import { createInfoIcon, createWarningIcon } from './ui/info-icon';
 // mark; its armed state is the word "Delete?", not an icon), ICON_PLUS (the header
 // new-session button), ICON_SETTINGS (the Plugins catalogue toggle) and ICON_HAMMER (the
 // Tools catalogue toggle).
-import {
-    ICON_CLOSE,
-    ICON_HAMMER,
-    ICON_PLAY,
-    ICON_PLUS,
-    ICON_SETTINGS,
-    ICON_STOP
-} from '@rightless/icons';
+import { ICON_CLOSE, ICON_HAMMER, ICON_PLAY, ICON_PLUS, ICON_SETTINGS, ICON_STOP } from '@rightless/icons';
 import {
     composerActionOf,
     composerFieldHeight,
@@ -485,12 +488,7 @@ import { formatTokens } from './ui/tokens';
 // the expanded tile collapses it again (`collapse`, the explicit unfocus), and the
 // composer's notched routing label names the resulting target ("Continuing RR1" /
 // "New thread"). Session-wide cancellation stays on the composer's `.composer-stop`.
-import {
-    resolveSubmitTarget,
-    sessionThreadsOf,
-    submitTargetLabel,
-    turnThreadIdOf
-} from './ui/threads';
+import { resolveSubmitTarget, sessionThreadsOf, submitTargetLabel, turnThreadIdOf } from './ui/threads';
 import type { SessionThreadEntry } from './ui/threads';
 
 // ---------------------------------------------------------------------------
@@ -899,11 +897,7 @@ type View = {
     // `threadId` is the persistent thread the submit targets (continue/steer). It is
     // only the optimistic BADGE — the wire body carries the same id (api.ts
     // enqueueTask) — so a steering row is labelled with the thread it joins.
-    begin: (
-        prompt: string,
-        attachments?: readonly HarnessAttachment[],
-        threadId?: string
-    ) => TurnHandle;
+    begin: (prompt: string, attachments?: readonly HarnessAttachment[], threadId?: string) => TurnHandle;
     // Drop an optimistic tile the server never accepted as its own turn. Steering a
     // running thread answers with the OWNING turn, so the temporary row must be
     // removed instead of lingering as an unbound queued ghost (see run()).
@@ -1054,9 +1048,7 @@ type LazyDisplayBinding = {
     // `action_request` opening event. R-UI-1 (C1): the SAME document answers the
     // recorded `action_answer` too, so the hydration reports both and a settled question
     // in the newest exchange mounts answered instead of showing the turn's expiry line.
-    loadRequest?: (
-        step: DisplayStep
-    ) => Promise<HarnessActionRequest | ActionRequestHydration | undefined>;
+    loadRequest?: (step: DisplayStep) => Promise<HarnessActionRequest | ActionRequestHydration | undefined>;
     // The read above landed: the shell repaints that ONE tile from the compiled
     // document so the card mounts with its recorded options.
     actionHydrated?: (turnId: string) => void;
@@ -1078,28 +1070,16 @@ const createView = (
     // C5: the board's transcript editor delegates the PUT here. The shell owns the
     // API and applies the returned snapshot through `applySnapshot`, so the roster,
     // the tiles, the tombstones and the dialog all reconcile from ONE authority.
-    saveTranscript?: (
-        sessionId: string,
-        threadId: string,
-        messages: unknown
-    ) => Promise<ThreadTranscriptPayload>,
+    saveTranscript?: (sessionId: string, threadId: string, messages: unknown) => Promise<ThreadTranscriptPayload>,
     // T5 R2: the ONE transport a tool chip may use, and only when the reader expands
     // it. The shell owns the route (./view-api.ts `getStepDetail`); the UI layer keeps
     // its "no network code in the renderer" rule (`readFile`/`resolveFile` work the
     // same way).
-    loadDetail?: (input: {
-        turnId: string;
-        stepId: string;
-        sessionId?: string;
-    }) => Promise<TurnStepDetail>,
+    loadDetail?: (input: { turnId: string; stepId: string; sessionId?: string }) => Promise<TurnStepDetail>,
     // T11 R8: the same lazy rule for ONE context-bar segment. The bar calls it ONLY from
     // the segment the reader clicked, and only for that segment, so a turn with five
     // hundred recorded calls still costs zero requests until one of them is opened.
-    loadBlock?: (input: {
-        turnId: string;
-        blockId: string;
-        sessionId?: string;
-    }) => Promise<TurnBlockDetail>,
+    loadBlock?: (input: { turnId: string; blockId: string; sessionId?: string }) => Promise<TurnBlockDetail>,
     // R1: the bar's Stop control delegates the per-thread cancel here. The shell owns the
     // route (./view-shell.ts `cancelViewThread`) and the roster reconcile that turns the
     // control back into Delete; the board owns single-flight and the no-confirmation rule.
@@ -1155,9 +1135,7 @@ const createView = (
         loadActionRequest: (step) => lazy?.loadRequest?.(step) ?? Promise.resolve(undefined),
         onActionHydrated: (turnId) => lazy?.actionHydrated?.(turnId),
         ...(answer === undefined ? {} : { answerAction: answer }),
-        ...(refreshTranscript === undefined
-            ? {}
-            : { refreshSessionSnapshot: refreshTranscript }),
+        ...(refreshTranscript === undefined ? {} : { refreshSessionSnapshot: refreshTranscript }),
         ...(removeThread === undefined ? {} : { deleteThread: removeThread }),
         // R1: same shape as the delete transport — passed through only when the shell can
         // actually reach the cancel route.
@@ -1329,8 +1307,7 @@ const createView = (
         // valid: the expanded TILE (`board.expanded()` is its open look, and exactly one
         // tile can be expanded) and a focused PERSISTENT CHILD ROW, whose open look is
         // that card's own `is-expanded` — a child focus has no expanded tile to name it.
-        const stillOpenSurface =
-            board.expanded()?.element === target || target.classList.contains('is-expanded');
+        const stillOpenSurface = board.expanded()?.element === target || target.classList.contains('is-expanded');
 
         if (!stillOpenSurface || !target.isConnected) {
             revealEntry = undefined;
@@ -1734,9 +1711,7 @@ const PRESETS: Readonly<Record<string, readonly ToolPreset[]>> = {
         { label: 'd20', value: 20 }
     ],
     noteSearch: [{ label: 'Tool loop', value: 'tool loop' }],
-    textSummarize: [
-        { label: 'A paragraph', value: 'The harness runs tools until the model answers with text.' }
-    ],
+    textSummarize: [{ label: 'A paragraph', value: 'The harness runs tools until the model answers with text.' }],
     // The server owns the provider key; the playground only needs a valid query. The
     // exact key is never part of this value.
     search: [{ label: 'Tool discovery', value: { query: 'harness tool discovery', maxResults: 5 } }],
@@ -2023,10 +1998,7 @@ const PRESET_LIMIT = 4;
 // so their presets are built from that list at show time — the selected conversation's
 // frozen team is irrelevant here, and a hard-coded agent name would be invalid for most
 // harnesses.
-const presetsFor = (
-    entry: ToolDescriptor,
-    playgroundAgents: readonly string[]
-): readonly ToolPreset[] => {
+const presetsFor = (entry: ToolDescriptor, playgroundAgents: readonly string[]): readonly ToolPreset[] => {
     if (entry.name === 'delegate') {
         // Each named target is a self-contained brief: an under-specified delegation is
         // the call the model most often gets wrong, so the preset shows a real one.
@@ -2137,8 +2109,7 @@ const resultHintFor = (name: string, result: unknown): string | undefined => {
     if (value.truncated !== true && remaining === undefined) return undefined;
 
     const enabled = Array.isArray(value.enabled) ? value.enabled.length : undefined;
-    const lead =
-        enabled === undefined ? undefined : `${enabled} tool${enabled === 1 ? '' : 's'} enabled`;
+    const lead = enabled === undefined ? undefined : `${enabled} tool${enabled === 1 ? '' : 's'} enabled`;
 
     if (remaining === undefined) {
         return `${lead === undefined ? 'More tools match' : `${lead}; more tools match`} than the ${REQUEST_TOOLS_LIMIT}-tool limit. Refine the tags to see the rest.`;
@@ -2300,9 +2271,7 @@ const createToolRunner = (options: ToolRunnerOptions): ToolRunner => {
         responseText = text;
         responseLabel = isError ? 'error' : 'response';
         outputLabelNode.textContent = responseLabel;
-        output.className = isError
-            ? 'card tool-output tool-section is-error'
-            : 'card tool-output tool-section';
+        output.className = isError ? 'card tool-output tool-section is-error' : 'card tool-output tool-section';
 
         const shown = prettyJson(text);
         const language = looksLikeJson(text) ? 'json' : undefined;
@@ -2671,11 +2640,7 @@ const createToolRunner = (options: ToolRunnerOptions): ToolRunner => {
                       : 'Nothing yet. Press “Call tool”.',
                 blocked
             );
-            outputLabelNode.textContent = unavailable
-                ? 'unconfigured'
-                : noDelegateTargets
-                  ? 'unavailable'
-                  : 'response';
+            outputLabelNode.textContent = unavailable ? 'unconfigured' : noDelegateTargets ? 'unavailable' : 'response';
             resultHint.hidden = true;
             resultHint.textContent = '';
 
@@ -2723,8 +2688,7 @@ brand.type = 'button';
 // The bare name is the fallback for a host that does not define the constant
 // (the UI's vitest config), so tests and any non-Vite bundle keep a valid label.
 // See src/frontend/build-label.ts.
-const harnessUiLabel =
-    typeof __HARNESS_UI_LABEL__ === 'string' ? __HARNESS_UI_LABEL__ : 'Harness';
+const harnessUiLabel = typeof __HARNESS_UI_LABEL__ === 'string' ? __HARNESS_UI_LABEL__ : 'Harness';
 brand.append(el('span', 'brand-name', harnessUiLabel));
 
 // The status pill is the app's single live region, and it is APP-SCOPED: it
@@ -2927,12 +2891,7 @@ type EndpointTextField = 'baseURL' | 'apiKey' | 'model';
 
 const controls = new Map<EndpointTextField, HTMLInputElement>();
 
-const field = (
-    label: string,
-    key: EndpointTextField,
-    type: string,
-    placeholder: string
-): HTMLElement => {
+const field = (label: string, key: EndpointTextField, type: string, placeholder: string): HTMLElement => {
     const wrapper = el('label', 'field');
     wrapper.append(el('span', 'field-label', label));
 
@@ -3508,11 +3467,7 @@ const commitEndpointDraft = (): void => {
     // path that gets here repaints two statements after closing the layer.)
     const committed = committedModelLookup();
 
-    if (
-        committed.baseURL.length > 0 &&
-        previewFor === committed.baseURL &&
-        previewKey === committed.apiKey
-    )
+    if (committed.baseURL.length > 0 && previewFor === committed.baseURL && previewKey === committed.apiKey)
         publishModelCatalogue(committed, previewModelIds);
     else {
         modelIds = [];
@@ -4038,10 +3993,7 @@ const harnessStatFigures = (summary: SessionUsageSummary): HTMLElement[] => {
 
     if (summary.cached !== undefined) {
         figures.push(
-            figure(
-                `${formatTokens(summary.cached)} cache`,
-                'Input tokens served from the provider prefix cache'
-            )
+            figure(`${formatTokens(summary.cached)} cache`, 'Input tokens served from the provider prefix cache')
         );
     }
 
@@ -4269,9 +4221,7 @@ const openHarnessDetails = (trigger: HTMLElement): void => {
     // it takes the same Sessions-only layer — the heading names a catalogue, not a
     // harness, and harness copy below it would describe something off screen.
     const display =
-        instance === undefined || showingTools || showingPlugins
-            ? undefined
-            : instance.frozen ?? instance.descriptor;
+        instance === undefined || showingTools || showingPlugins ? undefined : (instance.frozen ?? instance.descriptor);
     const body = harnessDetailsBody(display);
 
     let handle: DialogHandle | undefined;
@@ -4839,8 +4789,7 @@ const addFiles = (files: File[]): void => {
     for (const { file, draft } of pending) {
         void readFileAsBase64(file).then(
             (data) => finishAttachmentRead(draft, data),
-            (error: unknown) =>
-                finishAttachmentRead(draft, error instanceof Error ? error : new Error(String(error)))
+            (error: unknown) => finishAttachmentRead(draft, error instanceof Error ? error : new Error(String(error)))
         );
     }
 };
@@ -4863,10 +4812,7 @@ input.addEventListener('paste', (event) => {
         return;
     }
 
-    const text =
-        typeof event.clipboardData?.getData === 'function'
-            ? event.clipboardData.getData('text/plain')
-            : '';
+    const text = typeof event.clipboardData?.getData === 'function' ? event.clipboardData.getData('text/plain') : '';
     if (text.length === 0) return;
 
     editorInsertPlainText(input, editorSelection(input), text);
@@ -4897,10 +4843,7 @@ composer.addEventListener('drop', (event) => {
         return;
     }
 
-    const text =
-        typeof event.dataTransfer?.getData === 'function'
-            ? event.dataTransfer.getData('text/plain')
-            : '';
+    const text = typeof event.dataTransfer?.getData === 'function' ? event.dataTransfer.getData('text/plain') : '';
     if (text.length === 0) return;
 
     // A drop can land anywhere on the composer; insert at the field's caret.
@@ -4908,7 +4851,6 @@ composer.addEventListener('drop', (event) => {
     autoGrow();
     paintComposer();
 });
-
 
 // R9/R5: grow/shrink the field with its content. The inline height is cleared FIRST
 // so a deleted line measures the smaller content honestly; `composerFieldHeight` adds
@@ -4928,8 +4870,7 @@ const autoGrow = (): void => {
 
         const styles = getComputedStyle(input);
         const borders =
-            (Number.parseFloat(styles.borderTopWidth) || 0) +
-            (Number.parseFloat(styles.borderBottomWidth) || 0);
+            (Number.parseFloat(styles.borderTopWidth) || 0) + (Number.parseFloat(styles.borderBottomWidth) || 0);
         // R5: read the cap from the LIVE computed metrics every time, so a resize across
         // the 860px breakpoint, a zoom change or a restyled font is honoured without a
         // keystroke. `window.innerWidth` is the same viewport width CSS media queries use.
@@ -5263,7 +5204,9 @@ const scheduleFileLookup = (trigger: MentionTrigger & { kind: 'file' }): void =>
             // read NEVER fails the picker — an unreadable half-typed directory or an
             // unconfigured tool just contributes no folder rows, and the glob keeps
             // ownership of the error note.
-            const folders = callTool('files', { ops: [{ op: 'list', path: scope.directory, limit: FILE_FOLDER_LIMIT }] }).then(
+            const folders = callTool('files', {
+                ops: [{ op: 'list', path: scope.directory, limit: FILE_FOLDER_LIMIT }]
+            }).then(
                 (reply) => (reply.ok ? folderPathsOf(filesListEntriesOf(reply.result), scope) : []),
                 () => []
             );
@@ -5344,8 +5287,7 @@ const updateComposerPopup = (): void => {
     if (trigger.kind === 'reference') {
         const items = referencePopupItems(trigger.query);
         const state = composerPopupState;
-        const same =
-            state !== undefined && state.trigger.kind === 'reference' && state.trigger.start === trigger.start;
+        const same = state !== undefined && state.trigger.kind === 'reference' && state.trigger.start === trigger.start;
 
         composerPopupState = {
             trigger,
@@ -5470,10 +5412,7 @@ const paintComposerTarget = (): void => {
         references: references.length,
         // Attachments are never steered, so their presence already turns a running
         // target into a queued continuation; the label must say so up front.
-        attachments: draftAttachments.reduce(
-            (count, draft) => count + (draft.data === undefined ? 0 : 1),
-            0
-        ),
+        attachments: draftAttachments.reduce((count, draft) => count + (draft.data === undefined ? 0 : 1), 0),
         unfinishedReferences: unfinishedReferenceCount(instance?.records, references)
     };
     const target = resolveSubmitTarget({ focus: instance?.view.focusedThread(), ...routing });
@@ -5712,7 +5651,6 @@ const reflowLayout = (): void => {
 };
 
 window.addEventListener('resize', reflowLayout);
-
 
 // Tool-panel hosts (R21.3). Three named locations, one renderer:
 //   - `center` sits above the turn grid, inside the chat column;
@@ -6714,9 +6652,7 @@ const ensurePlaygroundSession = async (): Promise<string | undefined> => {
 
         playground.sessionId = session.id;
         playgroundSessions.add(session.id);
-        playground.discovered = Array.isArray(session.discoveredTools)
-            ? [...session.discoveredTools]
-            : undefined;
+        playground.discovered = Array.isArray(session.discoveredTools) ? [...session.discoveredTools] : undefined;
         // T29: the canonical session row no longer carries `discoveredTools`, so the
         // playground's record of what that session enabled comes from the definition
         // read — fired here, on the surface that owns the context, and never at boot.
@@ -6765,9 +6701,7 @@ const runner = createToolRunner({
         const session = await getView(sessionId);
         if (playground.sessionId !== sessionId) return;
 
-        playground.discovered = Array.isArray(session.discoveredTools)
-            ? [...session.discoveredTools]
-            : undefined;
+        playground.discovered = Array.isArray(session.discoveredTools) ? [...session.discoveredTools] : undefined;
         // T29: a core call may have just enabled a tool, so this is the one place the
         // figure is REFRESHED (the cache is bypassed), and the source is the definition
         // read the compact row can no longer answer with.
@@ -6821,19 +6755,9 @@ const ensureInstance = (descriptor: HarnessDescriptor): Instance => {
             // expanded, and `boundSession` inside the tile already names the session
             // the card was rendered from; the instance id is the fallback for an
             // embedding that has no per-card binding.
-            (input) =>
-                getStepDetail(
-                    input.sessionId ?? instance.sessionId ?? '',
-                    input.turnId,
-                    input.stepId
-                ),
+            (input) => getStepDetail(input.sessionId ?? instance.sessionId ?? '', input.turnId, input.stepId),
             // T11 R8: the ONE request a context-bar segment costs, and only on the click.
-            (input) =>
-                getBlockDetail(
-                    input.sessionId ?? instance.sessionId ?? '',
-                    input.turnId,
-                    input.blockId
-                ),
+            (input) => getBlockDetail(input.sessionId ?? instance.sessionId ?? '', input.turnId, input.blockId),
             // R1: the per-thread Stop the transcript bar offers while a conversation has
             // live work. Same session resolution as the delete below, minus the tombstones.
             stopThreadForSession,
@@ -7110,9 +7034,7 @@ const syncInstanceActivityStamps = (instance: Instance, now: number): void => {
 // exactly the pre-T3 `'active'`/none, so no call site can accidentally invent a silence.
 const paintAgentRings = (active: ReadonlySet<string>, stamps?: ReadonlyMap<string, number>): void => {
     const grades =
-        active.size === 0 || stamps === undefined
-            ? undefined
-            : gradeActivityFromStamps(active, stamps, Date.now());
+        active.size === 0 || stamps === undefined ? undefined : gradeActivityFromStamps(active, stamps, Date.now());
 
     paintedRings = ringsSignatureOf(active, grades);
     paintActivity(agentSlot, active, grades);
@@ -7223,11 +7145,7 @@ const harnessMeta = (descriptor: HarnessDescriptor): string => {
 // `keepStatus` is for the AUTOMATIC switch of an automatic conversation open (T24): the
 // reader did not gesture, so the app must not erase the confirmation they were told to
 // read (e.g. "deleted alpha") the moment the record arrives.
-const selectHarness = (
-    name: string,
-    fallback?: HarnessDescriptor,
-    options?: { keepStatus?: boolean }
-): void => {
+const selectHarness = (name: string, fallback?: HarnessDescriptor, options?: { keepStatus?: boolean }): void => {
     const descriptor = descriptorFor(name) ?? fallback;
     if (descriptor === undefined) return;
     // R3: pointing the centre column at another harness IS a navigation intent, and this is
@@ -7875,11 +7793,7 @@ const storedDefaultModelOf = (display: HarnessDescriptor, instance: Instance): s
 // fallback — the contract defines it as the ENTRY agent's LIVE model, so treating it as
 // "the session settings model" mislabels every other member and can invert an
 // override/inherit classification (the T14 m1/m2 probe).
-const sessionInheritedModelOf = (
-    display: HarnessDescriptor,
-    instance: Instance,
-    name: string
-): string | undefined => {
+const sessionInheritedModelOf = (display: HarnessDescriptor, instance: Instance, name: string): string | undefined => {
     const binding = instance.sessionInheritedModels?.[name]?.trim() ?? '';
     if (binding.length > 0) return binding;
 
@@ -7903,10 +7817,7 @@ const sessionInheritedModelOf = (
 // the entry is NOT classified as explicit at all — the old code kept it, which is what
 // turned an untouched inheriting member into a pin. Unknown state is displayed as
 // `Inherit · model not specified`, and save never writes it unless the reader touches it.
-const sessionOverrideModelsOf = (
-    display: HarnessDescriptor,
-    instance: Instance
-): Record<string, string> => {
+const sessionOverrideModelsOf = (display: HarnessDescriptor, instance: Instance): Record<string, string> => {
     const live = instance.sessionModels ?? {};
     const overrides: Record<string, string> = {};
 
@@ -7918,6 +7829,33 @@ const sessionOverrideModelsOf = (
     }
 
     return overrides;
+};
+
+// T7/T7b: the DEFAULT MODEL a SAVED CONVERSATION runs — the value its top control shows and
+// the value a draft is compared against. It is derived, not stored: a conversation has no
+// `default_model` field, and no session route can move the frozen template's one. The honest
+// answer is the model EVERY member actually runs — its own live override, else the baseline its
+// roster row states (`inherited_model`, else the frozen per-agent override, else the frozen
+// template default). '' when the team runs more than one model, or when a member's baseline is
+// unknown — the same "unknown is the honest answer" rule `sessionInheritedModelOf` states. So an
+// untouched team whose rows all state one baseline shows it, and a save that gave every
+// following agent the same model keeps showing it. `SessionSnapshot.model` is NOT consulted: it
+// names the entry agent's live model, which says nothing about the rest of the team.
+const sessionDefaultModelOf = (
+    members: readonly string[],
+    overrides: Readonly<Record<string, string>>,
+    inheritedModels: Readonly<Record<string, string>>
+): string => {
+    let shared = '';
+
+    for (const name of members) {
+        const effective = (overrides[name] ?? inheritedModels[name] ?? '').trim();
+        if (effective.length === 0) return '';
+        if (shared.length === 0) shared = effective;
+        else if (shared !== effective) return '';
+    }
+
+    return shared;
 };
 
 // T4/R2: the per-agent identity COLOR map this browser believes is configured, with the
@@ -7989,9 +7927,12 @@ type AgentView = {
     editable: boolean;
     // Per-member EFFECTIVE model (override or session/global fallback).
     models: Record<string, string>;
-    // T7: the harness-level default model this view renders. Harness scope: the stored
-    // `default_model` ('' when unset). Session scope: the FROZEN default, shown only as
-    // reference — the top control is not editable because the create-time copy is fixed.
+    // T7: the DEFAULT MODEL this view renders — what the top control shows, and the value a
+    // delta is compared against. Harness scope: the stored `default_model` ('' when unset).
+    // Session scope (T7b): the model this CONVERSATION runs by default, i.e. the one model
+    // every member actually runs (its own override, else its `inherited_model` baseline) —
+    // '' when the team runs more than one model or a baseline is unknown. It is a READ of the
+    // team's state, never a stored field: the write fans out per member.
     defaultModel: string;
     // T7: a saved conversation's per-member inherited baseline (server
     // `inherited_model`, else frozen default, else session model), used by every
@@ -8110,7 +8051,9 @@ const agentViewOf = (instance: Instance): AgentView => {
     const models: Record<string, string> = {};
     for (const name of members) {
         const model = locked
-            ? (instance.sessionModels === undefined ? overrides[name] : sessionOverrides[name])
+            ? instance.sessionModels === undefined
+                ? overrides[name]
+                : sessionOverrides[name]
             : harnessOverrides[name];
         if (model !== undefined && model.length > 0) models[name] = model;
     }
@@ -8125,7 +8068,11 @@ const agentViewOf = (instance: Instance): AgentView => {
             if (inherited !== undefined) inheritedModels[name] = inherited;
         }
     }
-    const defaultModel = locked ? (display.defaultModel?.trim() ?? '') : storedDefaultModelOf(display, instance);
+    // T7/T7b: the value the DEFAULT MODEL control shows. A template states its own stored
+    // `default_model`; a saved conversation derives the model its whole team runs.
+    const defaultModel = locked
+        ? sessionDefaultModelOf(members, models, inheritedModels)
+        : storedDefaultModelOf(display, instance);
 
     // Per-agent INSTRUCTION text (T3, R4/T7b). ONE box, and THIS map is what seeds it: a
     // member absent from it falls back to the default prompt the catalogue composes (./ui/
@@ -8273,15 +8220,13 @@ const agentModelSelectOf = (view: AgentView) => ({
     models: view.models,
     catalogue: modelIds,
     ...(view.fallback.length > 0 ? { fallbackModel: view.fallback } : {}),
-    // T7: harness scope resolves an inherit label against the stored top default, and
-    // session scope against each member's server baseline. The dialog swaps
-    // `defaultModel` for its live draft on every paint, so this is the stored truth the
-    // deck outside the dialog shows.
-    ...(view.scope === 'session'
-        ? { inheritedModels: view.inheritedModels }
-        : view.defaultModel.length > 0
-          ? { defaultModel: view.defaultModel }
-          : {}),
+    // T7/T7b: the DEFAULT MODEL row's value, carried in BOTH scopes — the stored top default
+    // for a template (the dialog swaps it for its live draft on every paint), the derived
+    // team model for a saved conversation. It never feeds a per-agent inherit label in
+    // session scope, because `session: true` below makes each member resolve against its own
+    // `inheritedModels` baseline instead.
+    ...(view.defaultModel.length > 0 ? { defaultModel: view.defaultModel } : {}),
+    ...(view.scope === 'session' ? { inheritedModels: view.inheritedModels } : {}),
     // R2: models are NOT part of the frozen team. A saved session edits its live map
     // through PATCH /sessions/:id, and an in-flight run keeps streaming while the
     // next request picks the new id up. The single-flight guard lives in
@@ -8430,18 +8375,19 @@ const agentModelOf = (instance: Instance, agent: string): string => {
     // branch yields a CONCRETE id (or ''), never the word "inherit", so the composer's
     // routing line and the model selects still name the model the next request runs.
     const harnessDefault = storedDefaultModelOf(display, instance);
-    const model = instance.sessionId === undefined
-        ? (storedModelsOf(display, instance)[agent] ??
-          (harnessDefault.length > 0 ? harnessDefault : defaultSessionModel()))
-        : (instance.sessionModels?.[agent] ??
-          agentModelsOf(display)[agent] ??
-          sessionInheritedModelOf(display, instance, agent) ??
-          // DISPLAY ONLY, and only when the effective map is absent: `SessionSnapshot.model`
-          // is the ENTRY agent's live model, so this cannot be used as an inherit BASELINE
-          // (see `sessionInheritedModelOf`). It remains the composer's last concrete id for
-          // a legacy snapshot, exactly as before T14, so the routing label does not lose a
-          // model it already had.
-          instance.sessionModel);
+    const model =
+        instance.sessionId === undefined
+            ? (storedModelsOf(display, instance)[agent] ??
+              (harnessDefault.length > 0 ? harnessDefault : defaultSessionModel()))
+            : (instance.sessionModels?.[agent] ??
+              agentModelsOf(display)[agent] ??
+              sessionInheritedModelOf(display, instance, agent) ??
+              // DISPLAY ONLY, and only when the effective map is absent: `SessionSnapshot.model`
+              // is the ENTRY agent's live model, so this cannot be used as an inherit BASELINE
+              // (see `sessionInheritedModelOf`). It remains the composer's last concrete id for
+              // a legacy snapshot, exactly as before T14, so the routing label does not lose a
+              // model it already had.
+              instance.sessionModel);
 
     return typeof model === 'string' ? model.trim() : '';
 };
@@ -8516,7 +8462,6 @@ const agentSendPlanOf = (instance: Instance | undefined, threadId?: string): Age
     };
 };
 
-
 // Why a press/`Tab` must NOT cycle (D6), or `undefined` when it may. Both reasons are
 // stated in the accessible name rather than left as a dead control:
 //   - one member: there is literally nothing to switch between, so `Tab` keeps moving
@@ -8558,7 +8503,7 @@ const cycleAgentSelection = (direction: AgentCycleDirection, fromGesture = false
     const from = selectedAgentOf(instance);
     const index = members.indexOf(from);
     const offset = direction === -1 ? members.length - 1 : 1;
-    const next = members[(((index < 0 ? 0 : index) + offset) % members.length + members.length) % members.length];
+    const next = members[((((index < 0 ? 0 : index) + offset) % members.length) + members.length) % members.length];
 
     if (next === from) return false;
 
@@ -8808,8 +8753,7 @@ const loadHarnessConfiguration = (instance: Instance): void => {
             const modelsMoved = !sameStringMap(instance.harnessModels, models);
             const instructionsMoved = !sameStringMap(instance.harnessInstructions, stored);
             const colorsMoved = !sameStringMap(instance.harnessColors, colors);
-            const prefixesMoved =
-                prefixes !== undefined && !samePrefixMap(instance.harnessPrefixes, prefixes);
+            const prefixesMoved = prefixes !== undefined && !samePrefixMap(instance.harnessPrefixes, prefixes);
             // T7: `undefined` (never read) differs from `null` (read, none set), because the
             // first read has to record the authoritative scalar and repaint the inherit labels.
             const defaultMoved = instance.harnessDefault !== defaultModel;
@@ -8958,8 +8902,7 @@ const loadSessionConfiguration = async (instance: Instance, sessionId: string): 
     // (an older server) is skipped rather than guessed, and the view keeps its frozen
     // default/session-model fallback.
     const inheritedAnswered = list.agents.filter(
-        (binding) =>
-            typeof binding.inherited_model === 'string' && binding.inherited_model.trim().length > 0
+        (binding) => typeof binding.inherited_model === 'string' && binding.inherited_model.trim().length > 0
     );
     const inheritedModels = Object.fromEntries(
         inheritedAnswered.map((binding) => [binding.agent_id, binding.inherited_model.trim()])
@@ -9160,40 +9103,36 @@ const loadAgentPresetTexts = (instance: Instance, names: readonly string[]): voi
 
         // No row means no tile to fill — an agent this catalogue stopped advertising has
         // nothing here to attach the text to, and `agentDetailsOf` already says so.
-        return (
-            row !== undefined &&
-            row.instruction.trim().length === 0 &&
-            !presetTextRequests.has(name)
-        );
+        return row !== undefined && row.instruction.trim().length === 0 && !presetTextRequests.has(name);
     });
 
     if (wanted.length === 0) return;
 
     for (const name of wanted) presetTextRequests.add(name);
 
-    void Promise.all(
-        wanted.map((name) => getAgent(name).catch<AgentProfile | undefined>(() => undefined))
-    ).then((profiles) => {
-        for (const name of wanted) presetTextRequests.delete(name);
+    void Promise.all(wanted.map((name) => getAgent(name).catch<AgentProfile | undefined>(() => undefined))).then(
+        (profiles) => {
+            for (const name of wanted) presetTextRequests.delete(name);
 
-        const found = profiles.filter((profile): profile is AgentProfile => profile !== undefined);
-        if (found.length === 0) return;
+            const found = profiles.filter((profile): profile is AgentProfile => profile !== undefined);
+            if (found.length === 0) return;
 
-        agentLibrary = agentLibrary.map((row) => {
-            const profile = found.find((candidate) => candidate.name === row.name);
+            agentLibrary = agentLibrary.map((row) => {
+                const profile = found.find((candidate) => candidate.name === row.name);
 
-            return profile === undefined ? row : agentRowWithTextOf(row, profile);
-        });
+                return profile === undefined ? row : agentRowWithTextOf(row, profile);
+            });
 
-        // A late answer for a conversation the reader already left repaints nothing, and
-        // the refresh is FORCED on purpose: `agentDialogSignatureOf` lists `agents` by
-        // NAME only, so text arriving for a name that was already there would otherwise
-        // never reach the open dialog. Drafts live in the dialog's own layer, so this
-        // rebuild cannot throw away what the reader is typing.
-        if (current !== instance) return;
+            // A late answer for a conversation the reader already left repaints nothing, and
+            // the refresh is FORCED on purpose: `agentDialogSignatureOf` lists `agents` by
+            // NAME only, so text arriving for a name that was already there would otherwise
+            // never reach the open dialog. Drafts live in the dialog's own layer, so this
+            // rebuild cannot throw away what the reader is typing.
+            if (current !== instance) return;
 
-        refreshAgentDialog(agentViewOf(instance), instance, true);
-    });
+            refreshAgentDialog(agentViewOf(instance), instance, true);
+        }
+    );
 };
 
 // Open the dialog for the SELECTED instance. The click handler resolves `current`
@@ -9227,11 +9166,7 @@ const openAgentDialogForCurrent = (): void => {
             // can run while the body is still mounted (focus sits on a control that is
             // about to disappear), and then `activeElement` is neither null nor body.
             const active = document.activeElement;
-            if (
-                active === null ||
-                active === document.body ||
-                active.closest('.agent-dialog') !== null
-            ) {
+            if (active === null || active === document.body || active.closest('.agent-dialog') !== null) {
                 agentSlot.querySelector<HTMLButtonElement>('.agent-control-button')?.focus();
             }
         }
@@ -9305,9 +9240,7 @@ const forceRefreshAgentDialog = (): void => {
 //
 // The return value is what the dialog renders: `applied: false` never closes it and
 // never clears a draft.
-const applyAgentConfiguration = async (
-    changes: AgentConfigurationApply
-): Promise<AgentApplyResult> => {
+const applyAgentConfiguration = async (changes: AgentConfigurationApply): Promise<AgentApplyResult> => {
     const instance = current;
     if (instance === undefined) {
         return { applied: false, message: 'No conversation is selected.' };
@@ -9464,15 +9397,18 @@ const applyAgentConfiguration = async (
     // spelling. Without this a rank-only-equivalent draft would report "changed" and
     // fire a pointless PATCH.
     const ranksText = (map: Readonly<Record<string, AgentRank>>): string =>
-        JSON.stringify(Object.keys(map).sort().map((name) => [name, map[name]]));
+        JSON.stringify(
+            Object.keys(map)
+                .sort()
+                .map((name) => [name, map[name]])
+        );
 
     if (
         entry === entryOf(display) &&
         JSON.stringify(nextMembers) === JSON.stringify(members) &&
         ranksText(ranks) === ranksText(view.ranks) &&
         JSON.stringify(nextModels) === JSON.stringify(view.models) &&
-        JSON.stringify(nextInstructions) ===
-            JSON.stringify(view.instructions) &&
+        JSON.stringify(nextInstructions) === JSON.stringify(view.instructions) &&
         // U6: a preset-band edit is a change, so it has to be in this guard or a band-only draft
         // would answer "Nothing changed." and never reach the PATCH. Both sides go through
         // `prefixStateTextOf`, which is the ONE canonical spelling: member order, projected turns,
@@ -9489,15 +9425,36 @@ const applyAgentConfiguration = async (
         return { applied: false, message: 'Nothing changed.' };
     }
 
-    return await patchAgents(
-        entry,
-        ranks,
-        nextMembers,
-        nextModels,
-        nextInstructions,
-        nextPrefixes,
-        defaultDelta
-    );
+    return await patchAgents(entry, ranks, nextMembers, nextModels, nextInstructions, nextPrefixes, defaultDelta);
+};
+
+// T7b: is the DEFAULT MODEL field actually drafted — a real change from what the control
+// shows right now? An untouched or re-picked value is not, and never reaches the wire.
+const defaultDraftedOf = (view: AgentView, changes: AgentConfigurationApply): boolean =>
+    changes.defaultModel !== undefined && changes.defaultModel.trim() !== view.defaultModel.trim();
+
+// T7b: the DEFAULT MODEL draft expressed as the per-member model writes a conversation can
+// actually send. A saved conversation stores no `default_model`, and no session route can move
+// the frozen template's one, so the choice lands on the members that FOLLOW the default: one
+// with no model of its own, and one already pinned to exactly the default this control names
+// (which is how an earlier save from this same control stored it). Choosing the unset option
+// ('') clears only those pinned members, so each returns to its own `inherited_model` baseline
+// and a member that was already inheriting is never written twice. A member pinned to a
+// DIFFERENT model is the reader's own choice and is left alone.
+const defaultModelChoicesOf = (view: AgentView, changes: AgentConfigurationApply): Record<string, string> => {
+    const written: Record<string, string> = {};
+    if (!defaultDraftedOf(view, changes)) return written;
+
+    const choice = (changes.defaultModel ?? '').trim();
+    const followed = view.defaultModel.trim();
+
+    for (const name of view.members) {
+        const pinned = (view.models[name] ?? '').trim();
+        const follows = choice.length === 0 ? pinned === followed : pinned.length === 0 || pinned === followed;
+        if (follows) written[name] = choice;
+    }
+
+    return written;
 };
 
 // ---------------------------------------------------------------------------
@@ -9546,11 +9503,14 @@ const applySessionConfiguration = async (
     const removals = changes.remove.filter((name) => existing.includes(name));
     const additions = changes.add.filter((name) => !existing.includes(name));
     const prompts = Object.entries(changes.instructions);
-    const drafted = Object.entries(changes.models);
+    // T7b: the DEFAULT MODEL draft first fans out onto the members that follow it, and the
+    // reader's OWN per-agent choice for a member always wins over that fan-out. Everything
+    // below is unchanged: an explicit id goes to the bulk map PATCH, a '' to the single-agent
+    // `model:null` route — which is exactly what a cleared default needs.
+    const defaultWrites = defaultModelChoicesOf(view, changes);
+    const drafted = Object.entries({ ...defaultWrites, ...changes.models });
     const rankEntries = Object.entries(changes.ranks ?? {});
-    const existingRankWork = rankEntries.filter(
-        ([name]) => existing.includes(name) && !additions.includes(name)
-    );
+    const existingRankWork = rankEntries.filter(([name]) => existing.includes(name) && !additions.includes(name));
     // U6: the PRESET-HISTORY deltas. The dialog only names a member whose band editor was touched
     // (./ui/agent-dialog.ts `collectChanges`), and each value is that member's COMPLETE ordered list
     // — an emptied editor is `[]`, a real band, not an absent band. The band is not filtered here:
@@ -9577,13 +9537,14 @@ const applySessionConfiguration = async (
         return { applied: false, message: 'The entry agent is fixed for a saved conversation.' };
     }
 
-    // T7: a saved conversation's default is FROZEN with its definition — the top control
-    // is not rendered here, and there is no session route that can change the template's
-    // baseline. A stale/foreign caller naming one is refused rather than silently dropped.
-    if (changes.defaultModel !== undefined) {
+    // T7b: a DEFAULT MODEL draft needs members that FOLLOW it. A conversation stores no
+    // default of its own, so the choice is written onto the inheriting members; when every
+    // member already runs a model of its own there is nothing this control governs, and the
+    // reader is told that instead of watching a press do nothing.
+    if (defaultDraftedOf(view, changes) && Object.keys(defaultWrites).length === 0) {
         return {
             applied: false,
-            message: 'The default model is fixed for a saved conversation; start a new session to change it.'
+            message: 'Every agent here has its own model · choose the model on each agent instead.'
         };
     }
 
@@ -9597,7 +9558,8 @@ const applySessionConfiguration = async (
     if (existingRankWork.length > 0 && !view.fresh) {
         return {
             applied: false,
-            message: 'A saved conversation keeps the ranks its harness template defines; start a new session to change them.'
+            message:
+                'A saved conversation keeps the ranks its harness template defines; start a new session to change them.'
         };
     }
 
@@ -9707,9 +9669,7 @@ const applySessionConfiguration = async (
             const instruction = hasPrompt ? (changes.instructions[name] ?? '').trim() : undefined;
 
             await updateSessionAgent(sessionId, name, {
-                ...(instruction === undefined
-                    ? {}
-                    : { instruction: instruction.length > 0 ? instruction : null }),
+                ...(instruction === undefined ? {} : { instruction: instruction.length > 0 ? instruction : null }),
                 ...(band === undefined ? {} : { prefix: [...band] })
             });
         }
@@ -9750,10 +9710,7 @@ const applySessionConfiguration = async (
                 delete cleared[name];
                 instance.sessionModels = cleared;
 
-                if (
-                    typeof binding.inherited_model === 'string' &&
-                    binding.inherited_model.trim().length > 0
-                ) {
+                if (typeof binding.inherited_model === 'string' && binding.inherited_model.trim().length > 0) {
                     instance.sessionInheritedModels = {
                         ...(instance.sessionInheritedModels ?? {}),
                         [name]: binding.inherited_model.trim()
@@ -9924,7 +9881,6 @@ const patchAgents = async (
     const sendsPrefixes =
         prefixes !== undefined &&
         (Object.keys(prefixes).length > 0 || (storedPrefixes !== undefined && Object.keys(storedPrefixes).length > 0));
-
 
     savingAgents = true;
     // R3: `saving` is the visible word; the label says WHAT is being saved in the
@@ -10610,8 +10566,7 @@ const paintToolDialogOpen = (openName?: string): void => {
 
 // The catalogue row the pane currently holds for one name — the figure every repaint and
 // every tile click reads.
-const toolEntryOf = (name: string): ToolRowEntry | undefined =>
-    toolEntries.find((entry) => entry.name === name);
+const toolEntryOf = (name: string): ToolRowEntry | undefined => toolEntries.find((entry) => entry.name === name);
 
 // Repaint ONE row's TILE from the row's own figures, in place (no list rebuild, so focus and
 // the dialog's `returnFocus` target survive). The tile's `aria-pressed` and its
@@ -10677,8 +10632,7 @@ const TOOL_ENABLED_TITLE = `Enabled for this conversation · click to switch it 
 // the one this pane cannot act on: a name the DEPLOYMENT deny list (`../server/tool-settings.ts`)
 // holds is off for every conversation, so switching it on here answers 200 and lights the green
 // edge, and the model still cannot call it — the deployment rule outranks the session switch.
-const TOOL_DISABLED_TITLE =
-    `Disabled for this conversation · click to switch it on · ${TOOL_SWITCH_SCOPE} · a name can be off because this conversation switched it off, because its toolbox has no free slot, or because this deployment’s tool settings switch it off for every conversation`;
+const TOOL_DISABLED_TITLE = `Disabled for this conversation · click to switch it on · ${TOOL_SWITCH_SCOPE} · a name can be off because this conversation switched it off, because its toolbox has no free slot, or because this deployment’s tool settings switch it off for every conversation`;
 
 // The tooltip for one state of one switch. `writing` is the only lock with a sentence of its own:
 // the tile is mid-write, so the figure the reader is looking at is the one the server already
@@ -10709,8 +10663,7 @@ type ToolLockMarker = ToolSwitchLock | 'offline' | 'no-enablement' | 'unavailabl
 // (the server never reported one), not that the tool is off — the same honesty rule that used to
 // withhold the tick box entirely. A row of an older server is the only shape that lands here; a
 // current server states a figure for EVERY registered name.
-const TOOL_NO_ENABLEMENT_TITLE =
-    'This server reports no enablement for this tool · it cannot be switched here';
+const TOOL_NO_ENABLEMENT_TITLE = 'This server reports no enablement for this tool · it cannot be switched here';
 
 const paintToolRowEnablement = (entry: ToolEnablement): void => {
     const button = toolTabButtons.get(entry.name);
@@ -11013,10 +10966,7 @@ const buildToolsTab = (entries: readonly ToolRowEntry[]): void => {
         ].join(' · ');
         if (unavailable) button.dataset.availability = 'unconfigured';
 
-        button.append(
-            el('span', 'tool-tab-name', entry.name),
-            el('span', 'tool-tab-kind', kind)
-        );
+        button.append(el('span', 'tool-tab-name', entry.name), el('span', 'tool-tab-kind', kind));
 
         // One click, ONE action: write this conversation's enablement. The handler reads the
         // CACHED row, not the `entry` this node was built from — a successful write re-reads
@@ -11317,11 +11267,14 @@ let currentPlugin: string | undefined;
 // is the line that carries the effective settings. The tile (`button`) IS the enablement
 // switch since R2's swap, and `info` is its SIBLING in `.plugin-tab-row` — the corner mark that
 // opens the settings dialog, never a control nested in another.
-const pluginRowNodes = new Map<string, {
-    button: HTMLButtonElement;
-    values: HTMLSpanElement;
-    info: HTMLButtonElement;
-}>();
+const pluginRowNodes = new Map<
+    string,
+    {
+        button: HTMLButtonElement;
+        values: HTMLSpanElement;
+        info: HTMLButtonElement;
+    }
+>();
 // R2 (swap): the corner info buttons, keyed by plugin name, because `paintPluginDialogOpen` is
 // the ONE writer of "which row's layer is open" and it has to reach every row's mark from every
 // dismissal path. The tiles do not need their own map — `pluginRowNodes` already holds them.
@@ -12530,7 +12483,9 @@ const openPluginDialog = (plugin: PluginSummary, trigger?: HTMLElement): void =>
     const note = (text: string, failed: boolean): void => {
         status.textContent = text;
         // Text AND class: colour is never the only signal (the shell's standing rule).
-        status.className = failed ? 'plugin-setting-status plugin-setting-status-error' : 'plugin-setting-status field-hint';
+        status.className = failed
+            ? 'plugin-setting-status plugin-setting-status-error'
+            : 'plugin-setting-status field-hint';
     };
 
     // Reveal the whole gate chain of one setting (D4, 2026-11-13). A row its own tick hides is
@@ -12888,8 +12843,7 @@ const sessionsOfHarness = (name: string | undefined): SessionRecord[] => {
             // filter above is authoritative; this is the last line of defence so a
             // temporary context can never show up as a row the reader might open.
             !playgroundSessions.has(session.id) &&
-            (canonicalHarnessName(session.harness, presetDescriptors) === name ||
-                archivedHarnessOf(session) === name)
+            (canonicalHarnessName(session.harness, presetDescriptors) === name || archivedHarnessOf(session) === name)
     );
 };
 
@@ -13006,9 +12960,7 @@ const enteredHarnesses = new Set<string>();
 //   - `enteredHarnesses.has(name)` — the reader resolved this harness themselves mid-flight
 //     (`+ New session`) or an earlier automatic open already landed.
 const entryIsStale = (name: string): boolean =>
-    enteredHarnesses.has(name) ||
-    selectedName !== name ||
-    instances.get(name)?.sessionId !== undefined;
+    enteredHarnesses.has(name) || selectedName !== name || instances.get(name)?.sessionId !== undefined;
 
 // One automatic open per harness in flight. Without it, entering A, leaving, and coming
 // back before the first read lands would queue a second GET of the same record (the first
@@ -13102,8 +13054,7 @@ const deletedSessions = new Set<string>();
 //   - and nothing may be deleted before the catalogue has booted.
 // Runs themselves are NOT a reason to block: the server stops the run as part of
 // the delete, which is what the control's own title warns about.
-const deletionBlocked = (): boolean =>
-    !booted || submitting || savingAgents || creatingSessions > 0;
+const deletionBlocked = (): boolean => !booted || submitting || savingAgents || creatingSessions > 0;
 
 // Drop every local trace of a session the server no longer holds. Used after a
 // successful DELETE, and after a 404 (the record is already gone — the desired
@@ -13187,10 +13138,7 @@ const forgetDeletedSession = (id: string): void => {
 // What one destructive session request settled as. `failed` carries the server's own
 // sentence, because both callers report it (the rail as `delete session: …`, the harness
 // cascade as a partial-cleanup error).
-type SessionRemoval =
-    | { state: 'removed' }
-    | { state: 'alreadyGone' }
-    | { state: 'failed'; message: string };
+type SessionRemoval = { state: 'removed' } | { state: 'alreadyGone' } | { state: 'failed'; message: string };
 
 // The ONE destructive session path, shared by a rail press (`deleteSessionRow`) and the
 // harness cascade (`deleteHarnessSessions`): exactly one DELETE /sessions/:id, the existing
@@ -13301,9 +13249,7 @@ const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanu
 
     if (foreign !== undefined) {
         const owner =
-            typeof foreign.harness === 'string' && foreign.harness.length > 0
-                ? foreign.harness
-                : 'an unknown harness';
+            typeof foreign.harness === 'string' && foreign.harness.length > 0 ? foreign.harness : 'an unknown harness';
 
         return {
             ok: false,
@@ -13611,10 +13557,7 @@ const paintSessionCycle = (): void => {
     sessionCycleId.textContent = short;
     // The visible text is eight hex characters, so the NAME says what the pill points at and
     // what pressing it does — the same reasoning as the strip's `Open session …` labels.
-    sessionCycle.setAttribute(
-        'aria-label',
-        `Current session ${short}. Switch to the next session.`
-    );
+    sessionCycle.setAttribute('aria-label', `Current session ${short}. Switch to the next session.`);
     // The tooltip carries what the compact pill has no room for: the harness, the server
     // status, the FULL uuid, and the action (or the reason the action is locked). A RUNNING
     // conversation is not a reason: it says `click to switch`, because pressing this pill only
@@ -13671,9 +13614,7 @@ const renderSessions = (): void => {
                     'session-pills-empty',
                     // R1: the scope sentence ("Locked to <harness>") is gone with the rail;
                     // a strip under the harness title cannot be read as another harness's.
-                    selectedName === undefined
-                        ? 'Select a harness to see its sessions.'
-                        : 'No sessions yet.'
+                    selectedName === undefined ? 'Select a harness to see its sessions.' : 'No sessions yet.'
                 )
             );
             // The nodes this strip owned are detached; the map must not hand a dead node
@@ -13739,8 +13680,7 @@ const renderSessions = (): void => {
 // `POST /sessions` for a missing harness would only produce a server error, so the action
 // is withheld rather than offered and failed.
 const paintSessionActions = (): void => {
-    const archivedSelection =
-        selectedName !== undefined && descriptorFor(selectedName) === undefined;
+    const archivedSelection = selectedName !== undefined && descriptorFor(selectedName) === undefined;
 
     sessionNew.disabled = submitting || !booted || archivedSelection;
 };
@@ -13767,9 +13707,7 @@ const refreshSessions = async (): Promise<void> => {
         // R7: a temporary playground session that exists right now is filtered out of
         // the directory too, so the sessions strip never grows a conversation the reader
         // did not start (the id returns after cleanup, on the next refresh).
-        sessions = listed.filter(
-            (session) => !deletedSessions.has(session.id) && !playgroundSessions.has(session.id)
-        );
+        sessions = listed.filter((session) => !deletedSessions.has(session.id) && !playgroundSessions.has(session.id));
         renderSessions();
     } catch (error) {
         setStatus('error', `session list: ${messageOf(error)}`);
@@ -13857,16 +13795,11 @@ const sessionFailureOf = (session: { status?: string; lastError?: string }): str
 // `report: false` removes the chips silently: the failed-submit path already owns
 // the reader's attention (`task failed: …`) and must not replace that message with a
 // draft note about a reference it restored and immediately dropped (N3).
-const purgeStaleReferences = (
-    knownTurns: ReadonlySet<string>,
-    options: { report?: boolean } = {}
-): void => {
-    const stale = Array.from(input.querySelectorAll<HTMLElement>('[data-chip="reference"]')).filter(
-        (chip) => {
-            const turnId = chip.dataset.referenceTurn ?? '';
-            return turnId.length === 0 || !knownTurns.has(turnId);
-        }
-    );
+const purgeStaleReferences = (knownTurns: ReadonlySet<string>, options: { report?: boolean } = {}): void => {
+    const stale = Array.from(input.querySelectorAll<HTMLElement>('[data-chip="reference"]')).filter((chip) => {
+        const turnId = chip.dataset.referenceTurn ?? '';
+        return turnId.length === 0 || !knownTurns.has(turnId);
+    });
     if (stale.length === 0) return;
 
     for (const chip of stale) {
@@ -13904,20 +13837,13 @@ const threadTombstoned = (instance: Instance, threadId: string | undefined): boo
 // A row is tombstoned when its turn id was deleted, or when the conversation it ran
 // in was. `TurnSummary` (display wire) and `SessionTurn` (raw) both carry `id` and
 // `threadId`, so one guard covers both surfaces.
-const turnTombstoned = (
-    instance: Instance,
-    turn: { id: string; threadId?: string }
-): boolean =>
+const turnTombstoned = (instance: Instance, turn: { id: string; threadId?: string }): boolean =>
     instance.turnTombstones.has(turn.id) || threadTombstoned(instance, turnThreadIdOf(turn));
 
 // Tombstone a removed thread AND everything it owns: descendant threads (by the
 // roster chain) and every recorded turn that ran in them. A child thread of a
 // deleted owner is removed by the server too, and must not survive locally.
-const tombstoneThread = (
-    instance: Instance,
-    threadId: string,
-    roster: readonly SessionThreadEntry[]
-): void => {
+const tombstoneThread = (instance: Instance, threadId: string, roster: readonly SessionThreadEntry[]): void => {
     if (instance.threadTombstones.has(threadId)) return;
 
     instance.threadTombstones.add(threadId);
@@ -13966,9 +13892,7 @@ const tombstoneThread = (
 // comes from the step-detail route the reader triggered. `panelDetails` is what keeps
 // that expansion across a later document that ships the summary again.
 const derivePanels = (instance: Instance): void => {
-    const summaries = mediaOfSummaries(panelEntriesOf(instance.compiled), (entry) =>
-        openPanelDetail(instance, entry)
-    );
+    const summaries = mediaOfSummaries(panelEntriesOf(instance.compiled), (entry) => openPanelDetail(instance, entry));
 
     instance.panels = new Map([...summaries, ...instance.panelDetails]);
 };
@@ -13994,8 +13918,7 @@ const openPanelDetail = (instance: Instance, entry: PanelSummarySource): void =>
             // `applyPanels` is the documented upsert (an empty `blocks` array removes
             // the key), so a result that no longer carries this panel retracts it and
             // the compact card returns on the next derivation.
-            if (payload.panels !== undefined)
-                applyPanels(instance.panelDetails, entry.tool, payload.panels);
+            if (payload.panels !== undefined) applyPanels(instance.panelDetails, entry.tool, payload.panels);
 
             derivePanels(instance);
             if (current === instance) paintPanels();
@@ -14107,10 +14030,7 @@ const actionRequestForStep = (instance: Instance, step: DisplayStep): HarnessAct
 // inline `action` summary could only be recognised as "settled", never as
 // "answered · <option>", and the newest exchange showed the turn's expiry sentence
 // next to the server's own ANSWER line.
-const loadActionRequestFor = (
-    instance: Instance,
-    step: DisplayStep
-): Promise<ActionRequestHydration | undefined> => {
+const loadActionRequestFor = (instance: Instance, step: DisplayStep): Promise<ActionRequestHydration | undefined> => {
     const sessionId = instance.sessionId;
     if (sessionId === undefined) return Promise.resolve(undefined);
 
@@ -14516,13 +14436,9 @@ const followTurnFlow = (instance: Instance, turnId: string | undefined): void =>
     const controller = new AbortController();
     instance.turnWatch = { turnId, sessionId, controller };
 
-    void observeTurn(
-        sessionId,
-        turnId,
-        (item) => onTurnItem(instance, sessionId, item),
-        controller.signal,
-        { onResync: (id) => void reloadTurnTree(instance, sessionId, id) }
-    ).catch(() => {
+    void observeTurn(sessionId, turnId, (item) => onTurnItem(instance, sessionId, item), controller.signal, {
+        onResync: (id) => void reloadTurnTree(instance, sessionId, id)
+    }).catch(() => {
         // A refused subscription costs this tile its live flow, nothing else: the
         // session subscription still carries the rows, and the plane still loads trees.
         if (instance.turnWatch?.controller === controller) instance.turnWatch = undefined;
@@ -14587,9 +14503,7 @@ const withThreadTranscript = (
     return {
         ...previous,
         threads: previous.threads.map((row) =>
-            row.id === threadId
-                ? ({ ...row, messages: payload.messages } as unknown as SessionThread)
-                : row
+            row.id === threadId ? ({ ...row, messages: payload.messages } as unknown as SessionThread) : row
         )
     } as SessionSnapshot;
 };
@@ -14615,11 +14529,7 @@ const stopThreadFollow = (instance: Instance): void => {
 // socket needs to be re-established" is literally true; collapsing aborts the controller,
 // which unsubscribes, and the thread's document is dropped from the cache so the next
 // expand reads the CURRENT state again rather than whatever was on screen before.
-const syncThreadFollow = (
-    instance: Instance,
-    reported: readonly string[],
-    sessionOfReport?: string
-): void => {
+const syncThreadFollow = (instance: Instance, reported: readonly string[], sessionOfReport?: string): void => {
     const sessionId = instance.sessionId;
 
     if (sessionId === undefined) return;
@@ -14641,9 +14551,7 @@ const syncThreadFollow = (
     // thread the roster has not published yet (an optimistic row, a legacy turn), and a
     // `thread` subscription for an unknown id is a protocol error, not a wait — the roster
     // frame that finally names it re-syncs this set (see `applyView`/`applyThreadRowPatch`).
-    const wanted = new Set(
-        reported.filter((threadId) => instance.threads.some((entry) => entry.id === threadId))
-    );
+    const wanted = new Set(reported.filter((threadId) => instance.threads.some((entry) => entry.id === threadId)));
 
     const watches = instance.threadWatches ?? new Map<string, { sessionId: string; controller: AbortController }>();
 
@@ -14679,8 +14587,7 @@ const syncThreadFollow = (
     if (fresh.length > 0) {
         const status = stream.status();
 
-        if (status === 'reconnecting' || status === 'idle' || status === 'closed')
-            stream.forceReconnectOnce();
+        if (status === 'reconnecting' || status === 'idle' || status === 'closed') stream.forceReconnectOnce();
     }
 
     const loader = transcriptLoaderFor(instance, sessionId);
@@ -14795,18 +14702,9 @@ const applyThreadRowPatch = (
             ? instance.snapshotMark.at
             : undefined;
     const applied = instance.threadRowMarks?.get(threadId);
-    const floor =
-        typeof applied === 'number'
-            ? Math.max(applied, document ?? applied)
-            : document;
+    const floor = typeof applied === 'number' ? Math.max(applied, document ?? applied) : document;
 
-    if (
-        stamp !== undefined &&
-        floor !== undefined &&
-        Number.isFinite(stamp.at) &&
-        stamp.at < floor
-    )
-        return;
+    if (stamp !== undefined && floor !== undefined && Number.isFinite(stamp.at) && stamp.at < floor) return;
 
     const view = instance.compiled;
 
@@ -14815,9 +14713,7 @@ const applyThreadRowPatch = (
     // (./view-model.ts): the same record in two spellings, and the same nominal cast the
     // delete path already applies (see `reconcileDeletedThread`).
     const rows: ThreadRow[] =
-        view === undefined || !Array.isArray(view.threadViews)
-            ? []
-            : [...(view.threadViews as unknown as ThreadRow[])];
+        view === undefined || !Array.isArray(view.threadViews) ? [] : [...(view.threadViews as unknown as ThreadRow[])];
 
     const index = rows.findIndex((entry) => entry.id === threadId);
 
@@ -14978,8 +14874,7 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // share its millisecond with the last event), so the strict comparison is the
     // conservative choice here. The first answer for a session has no mark and is
     // always applied.
-    const stale =
-        typeof stamp === 'number' && Number.isFinite(stamp) && mark !== undefined ? stamp < mark : false;
+    const stale = typeof stamp === 'number' && Number.isFinite(stamp) && mark !== undefined ? stamp < mark : false;
 
     // N2: a snapshot stamped before the newest one already applied is a LATE answer
     // (the 202 body captured at enqueue time, or a GET issued before newer frames).
@@ -15003,9 +14898,7 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // stored or rendered — including a STALE snapshot, which may otherwise still
     // carry a thread this client already deleted.
     const incomingTurns = session.turns.filter((turn) => !turnTombstoned(instance, turn));
-    const incomingThreads = sessionThreadsOf(session).filter(
-        (entry) => !instance.threadTombstones.has(entry.id)
-    );
+    const incomingThreads = sessionThreadsOf(session).filter((entry) => !instance.threadTombstones.has(entry.id));
 
     // Learn deletions from this AUTHORITATIVE snapshot (it passed the stale guard):
     // whatever the previous roster/records had and this one no longer has is gone,
@@ -15035,9 +14928,7 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // map is not: PATCH /sessions/:id replaces it and the next request uses it.
     instance.sessionModels = agentModelsOf(session);
     instance.sessionModel = typeof session.model === 'string' ? session.model : undefined;
-    instance.discovered = Array.isArray(session.discoveredTools)
-        ? [...session.discoveredTools]
-        : undefined;
+    instance.discovered = Array.isArray(session.discoveredTools) ? [...session.discoveredTools] : undefined;
 
     // Authoritative records: latest snapshot, keyed by the server's stable id.
     // MONOTONIC per id: a stale snapshot may not replace a record this instance
@@ -15215,9 +15106,7 @@ const refreshTranscriptSnapshot = async (
 ): Promise<SessionSnapshot | undefined> => {
     if (deletedSessions.has(sessionId)) return undefined;
 
-    const instance = [...instances.values()].find(
-        (candidate) => candidate.sessionId === sessionId
-    );
+    const instance = [...instances.values()].find((candidate) => candidate.sessionId === sessionId);
     if (instance === undefined) return undefined;
 
     try {
@@ -15245,9 +15134,8 @@ const refreshTranscriptSnapshot = async (
         // page never opened exactly as it did before the lazy-thread work. What stayed
         // lazy is everything that is NOT an explicit export: a load reads no transcript at
         // all (R1), and an expanded card reads only its own conversation (R2).
-        const payload = threadId === undefined
-            ? undefined
-            : await transcriptLoaderFor(instance, sessionId).refresh(threadId);
+        const payload =
+            threadId === undefined ? undefined : await transcriptLoaderFor(instance, sessionId).refresh(threadId);
 
         const session = await getRawSession(sessionId, [...ids]);
         if (deletedSessions.has(sessionId) || instance.sessionId !== sessionId) return undefined;
@@ -15293,9 +15181,7 @@ const reconcileDeletedThread = (
     // The answer is authoritative even if `applyView` rejected it as older than a
     // newer streamed frame. Filtering through the tombstones is safe in both cases,
     // and repainting the board closes the deleted surfaces immediately.
-    instance.records = new Map(
-        [...instance.records].filter(([, turn]) => !turnTombstoned(instance, turn))
-    );
+    instance.records = new Map([...instance.records].filter(([, turn]) => !turnTombstoned(instance, turn)));
 
     // The compiled authority loses the deleted rows/threads FIRST, so everything derived from it
     // (panels, the reconciled board, the transcript fallback) sees only the survivors. Both roster
@@ -15304,16 +15190,12 @@ const reconcileDeletedThread = (
     if (instance.compiled !== undefined) {
         const compactThreads = Array.isArray(instance.compiled.threadViews)
             ? {
-                  threadViews: instance.compiled.threadViews.filter(
-                      (entry) => !instance.threadTombstones.has(entry.id)
-                  )
+                  threadViews: instance.compiled.threadViews.filter((entry) => !instance.threadTombstones.has(entry.id))
               }
             : {};
         const rawThreads = Array.isArray(instance.compiled.threads)
             ? {
-                  threads: instance.compiled.threads.filter(
-                      (entry) => !instance.threadTombstones.has(entry.id)
-                  )
+                  threads: instance.compiled.threads.filter((entry) => !instance.threadTombstones.has(entry.id))
               }
             : {};
 
@@ -15379,13 +15261,8 @@ const reconcileDeletedThread = (
 //      from an optimistic local flag.
 // The thread SURVIVES a stop, so nothing here may tombstone it, and a rejection is thrown
 // verbatim: the board reports it and leaves every surface intact.
-const stopThreadForSession = async (
-    sessionId: string,
-    threadId: string
-): Promise<{ cancelled: boolean }> => {
-    const instance = [...instances.values()].find(
-        (candidate) => candidate.sessionId === sessionId
-    );
+const stopThreadForSession = async (sessionId: string, threadId: string): Promise<{ cancelled: boolean }> => {
+    const instance = [...instances.values()].find((candidate) => candidate.sessionId === sessionId);
     if (instance === undefined) throw new Error('Unknown session');
 
     const result = await cancelViewThread(sessionId, threadId);
@@ -15409,13 +15286,8 @@ const stopThreadForSession = async (
 // needed (and why inventing prompt text client-side would be a lie: the resume's input
 // lives server-side). A 404/409 rejection travels verbatim to the board, which reports it
 // and leaves every surface intact.
-const resumeThreadForSession = async (
-    sessionId: string,
-    threadId: string
-): Promise<TaskReceipt> => {
-    const instance = [...instances.values()].find(
-        (candidate) => candidate.sessionId === sessionId
-    );
+const resumeThreadForSession = async (sessionId: string, threadId: string): Promise<TaskReceipt> => {
+    const instance = [...instances.values()].find((candidate) => candidate.sessionId === sessionId);
     if (instance === undefined) throw new Error('Unknown session');
 
     const result = await resumeViewThread(sessionId, threadId);
@@ -15424,13 +15296,8 @@ const resumeThreadForSession = async (
     return result.receipt;
 };
 
-const deleteThreadForSession = async (
-    sessionId: string,
-    threadId: string
-): Promise<DeleteThreadResult> => {
-    const instance = [...instances.values()].find(
-        (candidate) => candidate.sessionId === sessionId
-    );
+const deleteThreadForSession = async (sessionId: string, threadId: string): Promise<DeleteThreadResult> => {
+    const instance = [...instances.values()].find((candidate) => candidate.sessionId === sessionId);
     if (instance === undefined) throw new Error('Unknown session');
 
     try {
@@ -15474,9 +15341,7 @@ const saveThreadTranscriptFor = async (
     threadId: string,
     messages: unknown
 ): Promise<ThreadTranscriptPayload> => {
-    const instance = [...instances.values()].find(
-        (candidate) => candidate.sessionId === sessionId
-    );
+    const instance = [...instances.values()].find((candidate) => candidate.sessionId === sessionId);
     if (instance === undefined) throw new Error('Unknown session');
 
     const result = await updateViewThreadTranscript(sessionId, threadId, messages);
@@ -15682,10 +15547,7 @@ const turnStatusIsSettled = (status: unknown): boolean =>
 // `display.ops` flow the session scope does not publish). Both must land on the same
 // store, the same record map and the same tile, so there is exactly one reducer here
 // and neither path keeps a private copy of the rules.
-const applyOpsFrame = (
-    instance: Instance,
-    item: Extract<ViewStreamItem, { type: 'ops' }>
-): void => {
+const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type: 'ops' }>): void => {
     // S3: a turn removed by a delete this client performed must never come back.
     // The tombstone — not arrival order — decides.
     if (instance.turnTombstones.has(item.turnId)) return;
@@ -15707,8 +15569,7 @@ const applyOpsFrame = (
     //    changes none of that, so this stays cheap.
     const summaryOp = (item.ops ?? []).find((op) => op.op === 'turn');
     if (summaryOp !== undefined && summaryOp.op === 'turn') {
-        if (!turnTombstoned(instance, summaryOp.summary))
-            instance.records.set(summaryOp.summary.id, summaryOp.summary);
+        if (!turnTombstoned(instance, summaryOp.summary)) instance.records.set(summaryOp.summary.id, summaryOp.summary);
 
         refreshPending(instance);
     }
@@ -15737,7 +15598,12 @@ const applyOpsFrame = (
     // always was), only a turn still named by the document (a tombstone or a delete that beat
     // this frame must not mint), and only once — `applyOps` already returned true for a tile
     // that exists.
-    if (!applied && summaryOp !== undefined && summaryOp.op === 'turn' && !turnTombstoned(instance, summaryOp.summary)) {
+    if (
+        !applied &&
+        summaryOp !== undefined &&
+        summaryOp.op === 'turn' &&
+        !turnTombstoned(instance, summaryOp.summary)
+    ) {
         const held = summariesOf(view).some((row) => row.id === item.turnId);
 
         if (held) {
@@ -15759,7 +15625,9 @@ const applyOpsFrame = (
     // still running (and a `view` frame does the same in `applyView`).
     // `rowOp` names the parameter to dodge the `op` callback parameter the `summaryOp` lookup
     // above already binds in this same scope.
-    const settlesTurn = (item.ops ?? []).some((rowOp) => rowOp.op === 'turn' && turnStatusIsSettled(rowOp.summary.status));
+    const settlesTurn = (item.ops ?? []).some(
+        (rowOp) => rowOp.op === 'turn' && turnStatusIsSettled(rowOp.summary.status)
+    );
 
     // T44: a settling row for a turn this instance is NOT streaming. `display.ops` rides the
     // `turn` scope only (../shared/harness-stream.ts:201) and `followTurnFlow` holds ONE
@@ -15774,8 +15642,7 @@ const applyOpsFrame = (
     // withheld — and this row is EXCLUDED from that pass exactly when the immediate re-read
     // below covers it, so no tile is read twice for one frame.
     if (settlesTurn) {
-        const settledNow =
-            instance.turnWatch?.turnId !== item.turnId && refreshUnopenedTree(instance, item.turnId);
+        const settledNow = instance.turnWatch?.turnId !== item.turnId && refreshUnopenedTree(instance, item.turnId);
 
         scheduleDisplayRefresh(instance, settledNow ? { exceptTurnId: item.turnId } : {});
         refreshActivity(instance);
@@ -15789,12 +15656,7 @@ const applyOpsFrame = (
         // sweeping, and what lets a composing one still the instant the frames stop.
         const frameNow = Date.now();
 
-        stampActivityFromOps(
-            instance.activityStamps,
-            viewDisplayOf(view, item.turnId),
-            item.ops ?? [],
-            frameNow
-        );
+        stampActivityFromOps(instance.activityStamps, viewDisplayOf(view, item.turnId), item.ops ?? [], frameNow);
         syncInstanceActivityStamps(instance, frameNow);
 
         if (current === instance) paintAgentRings(instance.activity, instance.activityStamps);
@@ -15816,12 +15678,7 @@ const applyOpsFrame = (
 // self-sufficient, so it reconciles anything this connection missed; that is the
 // recovery contract the raw stream implemented with a terminal `snapshot`, kept
 // identical here so a reconnect never duplicates text.
-const onViewItem = (
-    instance: Instance,
-    sessionId: string,
-    item: ViewStreamItem,
-    controller: AbortController
-): void => {
+const onViewItem = (instance: Instance, sessionId: string, item: ViewStreamItem, controller: AbortController): void => {
     if (instance.sessionId !== sessionId) return;
     if (watch === undefined || watch.controller !== controller) return;
 
@@ -15955,20 +15812,15 @@ const startWatching = (instance: Instance, sessionId: string): void => {
     const controller = new AbortController();
     watch = { instance, sessionId, controller };
 
-    void observeView(
-        sessionId,
-        (item) => onViewItem(instance, sessionId, item, controller),
-        controller.signal,
-        {
-            // T3 (R4): the plane lost its position — a dropped socket (./stream.ts now
-            // reports a drop to every subscription instead of re-dialling in silence), a
-            // sequence gap, or a re-registered baseline whose replay window had expired.
-            // The observer re-reads the rows; this drops the render state a document
-            // cannot repair and re-reads what the reader is looking at, so the panes
-            // converge on the CURRENT state without a page refresh.
-            onRecover: () => recoverAfterDrop(instance, sessionId)
-        }
-    )
+    void observeView(sessionId, (item) => onViewItem(instance, sessionId, item, controller), controller.signal, {
+        // T3 (R4): the plane lost its position — a dropped socket (./stream.ts now
+        // reports a drop to every subscription instead of re-dialling in silence), a
+        // sequence gap, or a re-registered baseline whose replay window had expired.
+        // The observer re-reads the rows; this drops the render state a document
+        // cannot repair and re-reads what the reader is looking at, so the panes
+        // converge on the CURRENT state without a page refresh.
+        onRecover: () => recoverAfterDrop(instance, sessionId)
+    })
         .then(() => {
             if (watch?.controller !== controller) return;
             watch = undefined;
@@ -16041,10 +15893,7 @@ const pollSession = (instance: Instance, id: string): void => {
             // A lost fallback is a real connectivity failure for THIS conversation,
             // so it is reported in the pane (actionable, scoped) rather than in the
             // app-scoped header (R1/R3). The session keeps its last painted state.
-            instance.view.setNotice(
-                `lost connection while following this session: ${messageOf(error)}`,
-                'error'
-            );
+            instance.view.setNotice(`lost connection while following this session: ${messageOf(error)}`, 'error');
             return;
         }
 
@@ -16149,10 +15998,7 @@ const releaseSessionState = (instance: Instance): void => {
 // An explicit open (a pill, the cycler) passes no `stale`, because the intent check alone is
 // what makes its click win. `automatic: true` marks the same calls so the switch they perform
 // keeps the app status the reader was just told about (see `selectHarness`).
-const openSession = async (
-    id: string,
-    options?: { stale?: () => boolean; automatic?: boolean }
-): Promise<void> => {
+const openSession = async (id: string, options?: { stale?: () => boolean; automatic?: boolean }): Promise<void> => {
     const stale = options?.stale;
 
     stopWatching();
@@ -16332,7 +16178,9 @@ const openSession = async (
     // R6: for an archived harness this passes the frozen definition, because the registry
     // has no entry to look up. The instance key is the record's own harness name, so the
     // conversation is scoped to itself and no harness row appears in the rail.
-    selectHarness(descriptor.name, descriptor,
+    selectHarness(
+        descriptor.name,
+        descriptor,
         // T24: an open the reader did not gesture (the harness-entry pick) keeps whatever
         // status line the action before it painted.
         options?.automatic === true ? { keepStatus: true } : undefined
@@ -16790,9 +16638,7 @@ const ensureSession = async (instance: Instance): Promise<string> => {
     // the map a later PATCH /views/:id replaces (R2).
     instance.sessionModels = agentModelsOf(session);
     instance.sessionModel = typeof session.model === 'string' ? session.model : undefined;
-    instance.discovered = Array.isArray(session.discoveredTools)
-        ? [...session.discoveredTools]
-        : undefined;
+    instance.discovered = Array.isArray(session.discoveredTools) ? [...session.discoveredTools] : undefined;
     // T7b (R6): this card now points at a CONVERSATION, so the template's stored prompts,
     // colours and overrides are no longer what its agent dialog edits. Cleared rather than
     // carried: the next open reads this session's own roster (`loadSessionConfiguration`).
@@ -17199,9 +17045,7 @@ const run = async (): Promise<void> => {
         const failure = providerFailureOf({ message });
 
         instance.view.notice(
-            failure === undefined
-                ? `task failed: ${message}`
-                : `task failed · ${failure.label}: ${failure.text}`,
+            failure === undefined ? `task failed: ${message}` : `task failed · ${failure.label}: ${failure.text}`,
             'error'
         );
         void refreshSessions();
@@ -17286,9 +17130,7 @@ input.addEventListener('keydown', (event) => {
     //     an open suggestion list nor the T1 desktop policy can steal the keystroke;
     //   - Backspace/Delete at the button stays the field's atomic chip delete (the
     //     `fromRemoveButton` guard in that branch keeps its old meaning).
-    const fromRemoveButton =
-        event.target instanceof HTMLElement &&
-        event.target.closest('[data-chip-remove]') !== null;
+    const fromRemoveButton = event.target instanceof HTMLElement && event.target.closest('[data-chip-remove]') !== null;
 
     if (event.key === 'Enter' && fromRemoveButton) return;
 
@@ -17318,17 +17160,11 @@ input.addEventListener('keydown', (event) => {
     //   - never while the chip's × has focus: that keystroke belongs to the button,
     //     not to the field's caret.
     const plainDeleteKey =
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        (event.key === 'Backspace' || event.key === 'Delete');
+        !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'Backspace' || event.key === 'Delete');
 
     if (plainDeleteKey && !submitting) {
         if (!fromRemoveButton) {
-            const deletion = editorDeleteChips(
-                input,
-                event.key === 'Backspace' ? 'backward' : 'forward'
-            );
+            const deletion = editorDeleteChips(input, event.key === 'Backspace' ? 'backward' : 'forward');
 
             if (deletion !== undefined) {
                 event.preventDefault();
@@ -17628,9 +17464,7 @@ const showConnecting = (): void => {
     box.append(
         el('h2', 'empty-title', 'Connecting to the harness server…'),
         el('p', 'empty-text', `Contacting ${API_ROOT.length > 0 ? API_ROOT : '(origin)'}…`),
-        ...(candidates.length > 1
-            ? [el('p', 'empty-text', `Trying in order: ${candidates.join('  →  ')}…`)]
-            : []),
+        ...(candidates.length > 1 ? [el('p', 'empty-text', `Trying in order: ${candidates.join('  →  ')}…`)] : []),
         el(
             'p',
             'empty-hint',
@@ -17838,8 +17672,7 @@ const boot = async (): Promise<void> => {
         // conversation at all and the pointer names one under another harness (the
         // resume this app has always offered on a reload).
         const remembered = loadRememberedSession();
-        const rememberedLive =
-            remembered !== undefined && sessions.some((session) => session.id === remembered);
+        const rememberedLive = remembered !== undefined && sessions.some((session) => session.id === remembered);
 
         // Sessions are in memory, so a server restart loses them; an unknown id is
         // forgotten, not treated as an error.

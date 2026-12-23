@@ -39,7 +39,7 @@ const descriptor = (overrides: Partial<HarnessDescriptor> = {}): HarnessDescript
         tools: [],
         coreTools: ['toolRequest', 'toolCreate', 'tasks', 'delegate'],
         entry: 'instruct',
-        ranks: { instruct: 'A', 'summarizer': 'B' },
+        ranks: { instruct: 'A', summarizer: 'B' },
         builtin: true,
         editable: true,
         ...overrides
@@ -120,9 +120,7 @@ const modelSelects = (): HTMLSelectElement[] => {
     // agent the dialog is currently viewing, which is the select the old one-per-view
     // tests name.
     return [
-        ...document.querySelectorAll<HTMLSelectElement>(
-            '.agent-dialog-tab[aria-selected="true"] .agent-model-select'
-        )
+        ...document.querySelectorAll<HTMLSelectElement>('.agent-dialog-tab[aria-selected="true"] .agent-model-select')
     ];
 };
 
@@ -180,41 +178,44 @@ it('edits per-agent models, preserving the map and dropping removed keys', async
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
 
-            if (url === '/api') return json(bootstrap({ presets: [current] }));
-            if (url === '/api/models') return json({ models: ['m1', 'm2', 'm3'] });
+                    if (url === '/api') return json(bootstrap({ presets: [current] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2', 'm3'] });
 
-            if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
-                // The wire body of a harness PATCH (../shared/harness-api.ts
-                // `UpdateHarnessRequest`): the ROSTER, the ENTRY agent, the rank map, and the
-                // override maps in the wire's own snake_case spelling.
-                const request = JSON.parse(String(init.body)) as {
-                    agents: string[];
-                    entry: string;
-                    ranks: Record<string, AgentRank>;
-                    agentModels?: Record<string, string>;
-                };
-                patches.push(request);
+                    if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
+                        // The wire body of a harness PATCH (../shared/harness-api.ts
+                        // `UpdateHarnessRequest`): the ROSTER, the ENTRY agent, the rank map, and the
+                        // override maps in the wire's own snake_case spelling.
+                        const request = JSON.parse(String(init.body)) as {
+                            agents: string[];
+                            entry: string;
+                            ranks: Record<string, AgentRank>;
+                            agentModels?: Record<string, string>;
+                        };
+                        patches.push(request);
 
-                // The answer restates what the route stores: `agents`, `entry` and `ranks` all
-                // REPLACE, so the fixture echoes the request rather than keeping its own copy —
-                // and a member the map omits really is left unstated, which is the fact the next
-                // save reads.
-                current = descriptor({
-                    agents: request.agents,
-                    entry: request.entry,
-                    ranks: request.ranks,
-                    ...(request.agentModels === undefined
-                        ? {}
-                        : { agentModels: request.agentModels })
-                });
-                return json({ harness: current });
-            }
+                        // The answer restates what the route stores: `agents`, `entry` and `ranks` all
+                        // REPLACE, so the fixture echoes the request rather than keeping its own copy —
+                        // and a member the map omits really is left unstated, which is the fact the next
+                        // save reads.
+                        current = descriptor({
+                            agents: request.agents,
+                            entry: request.entry,
+                            ranks: request.ranks,
+                            ...(request.agentModels === undefined ? {} : { agentModels: request.agentModels })
+                        });
+                        return json({ harness: current });
+                    }
 
-            throw new Error(`unexpected request: ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -253,7 +254,7 @@ it('edits per-agent models, preserving the map and dropping removed keys', async
     expect(patches[0]).toEqual({
         agents: ['instruct', 'summarizer'],
         entry: 'instruct',
-        ranks: { instruct: 'A', 'summarizer': 'B' },
+        ranks: { instruct: 'A', summarizer: 'B' },
         agentModels: { instruct: 'm3', summarizer: 'm1' }
     });
     expect(modelSelects()[0].value).toBe('m3');
@@ -278,7 +279,7 @@ it('edits per-agent models, preserving the map and dropping removed keys', async
         // `critic` is NOT in the map: adding a member never claims a rank for it, and the
         // server fills an unnamed member one rank below the lowest letter this body states
         // (../shared/harness-api.ts:808-816) — the bottom of this team's ladder.
-        ranks: { instruct: 'A', 'summarizer': 'B' },
+        ranks: { instruct: 'A', summarizer: 'B' },
         agentModels: { instruct: 'm3', summarizer: 'm1' }
     });
 
@@ -296,7 +297,7 @@ it('edits per-agent models, preserving the map and dropping removed keys', async
     expect(patches[2]).toEqual({
         agents: ['instruct', 'summarizer', 'critic'],
         entry: 'instruct',
-        ranks: { instruct: 'A', 'summarizer': 'B' },
+        ranks: { instruct: 'A', summarizer: 'B' },
         agentModels: { instruct: 'm3', summarizer: 'm1', critic: 'm2' }
     });
 
@@ -316,12 +317,14 @@ it('edits per-agent models, preserving the map and dropping removed keys', async
         // ROUTING, not an authority change.
         agents: ['critic', 'instruct', 'summarizer'],
         entry: 'critic',
-        ranks: { instruct: 'A', 'summarizer': 'B' },
+        ranks: { instruct: 'A', summarizer: 'B' },
         agentModels: { instruct: 'm3', summarizer: 'm1', critic: 'm2' }
     });
-    expect(
-        [...document.querySelectorAll<HTMLElement>('.agent-dialog-agent')].map((row) => row.dataset.agent)
-    ).toEqual(['critic', 'instruct', 'summarizer']);
+    expect([...document.querySelectorAll<HTMLElement>('.agent-dialog-agent')].map((row) => row.dataset.agent)).toEqual([
+        'critic',
+        'instruct',
+        'summarizer'
+    ]);
 
     // --- removal drops only the removed member's key ----------------------
     // R3: `Remove from team` is the deliberate press, and the removed agent loses its
@@ -389,31 +392,35 @@ it('saves harness model changes against the stored map the dialog renders from',
     vi.stubGlobal(
         'fetch',
         vi.fn(
-            viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-                const url = String(input);
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
 
-                if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
-                if (url === '/api/models') return json({ models: ['m1', 'm2', 'm3'] });
+                    if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2', 'm3'] });
 
-                if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
-                    // The adapter hands the fixture the body in the fixture's own spelling
-                    // (`agentModels`), which is what every other fixture here asserts on.
-                    const request = JSON.parse(String(init.body)) as {
-                        agents: string[];
-                        entry: string;
-                        ranks: Record<string, AgentRank>;
-                        agentModels?: Record<string, string>;
-                    };
-                    patches.push(request);
-                    if (request.agentModels !== undefined) stored = { ...request.agentModels };
+                    if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
+                        // The adapter hands the fixture the body in the fixture's own spelling
+                        // (`agentModels`), which is what every other fixture here asserts on.
+                        const request = JSON.parse(String(init.body)) as {
+                            agents: string[];
+                            entry: string;
+                            ranks: Record<string, AgentRank>;
+                            agentModels?: Record<string, string>;
+                        };
+                        patches.push(request);
+                        if (request.agentModels !== undefined) stored = { ...request.agentModels };
 
-                    return json({ harness: descriptor({ agentModels: stored }) });
-                }
+                        return json({ harness: descriptor({ agentModels: stored }) });
+                    }
 
-                if (url === '/api/harnesses/instruct') return json({ harness: descriptor({ agentModels: stored }) });
+                    if (url === '/api/harnesses/instruct')
+                        return json({ harness: descriptor({ agentModels: stored }) });
 
-                throw new Error(`unexpected request: ${init?.method ?? 'GET'} ${url}`);
-            }, { root: '/api' })
+                    throw new Error(`unexpected request: ${init?.method ?? 'GET'} ${url}`);
+                },
+                { root: '/api' }
+            )
         )
     );
 
@@ -444,7 +451,7 @@ it('saves harness model changes against the stored map the dialog renders from',
         {
             agents: ['instruct', 'summarizer'],
             entry: 'instruct',
-            ranks: { instruct: 'A', 'summarizer': 'B' },
+            ranks: { instruct: 'A', summarizer: 'B' },
             agentModels: { summarizer: 'other/model' }
         }
     ]);
@@ -464,7 +471,7 @@ it('saves harness model changes against the stored map the dialog renders from',
     expect(patches[1]).toEqual({
         agents: ['instruct', 'summarizer'],
         entry: 'instruct',
-        ranks: { instruct: 'A', 'summarizer': 'B' },
+        ranks: { instruct: 'A', summarizer: 'B' },
         agentModels: {}
     });
 
@@ -488,14 +495,19 @@ it('names the server fallback when the stored settings model is blank', async ()
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL) => {
-            const url = String(input);
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL) => {
+                    const url = String(input);
 
-            if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
-            if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+                    if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2'] });
 
-            throw new Error(`unexpected request: ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -515,18 +527,23 @@ it('shows a model-change error and keeps the last server-confirmed selection', a
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
 
-            if (url === '/api') return json(bootstrap({ presets: [current] }));
-            if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+                    if (url === '/api') return json(bootstrap({ presets: [current] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2'] });
 
-            if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
-                return json({ error: { message: 'That model is not available to this provider.' } }, 400);
-            }
+                    if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
+                        return json({ error: { message: 'That model is not available to this provider.' } }, 400);
+                    }
 
-            throw new Error(`unexpected request: ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -569,24 +586,29 @@ it('shows the saving state and diagnostic while a model PATCH is in flight', asy
     const patchStarted = new Promise<void>((resolveStarted) => {
         vi.stubGlobal(
             'fetch',
-            vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-                const url = String(input);
+            vi.fn(
+                viewAwareFetch(
+                    async (input: RequestInfo | URL, init?: RequestInit) => {
+                        const url = String(input);
 
-                if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
-                if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+                        if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
+                        if (url === '/api/models') return json({ models: ['m1', 'm2'] });
 
-                if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
-                    // Hold the answer open so the in-flight pill can be asserted.
-                    resolveStarted();
-                    await new Promise<void>((resolvePatch) => {
-                        releasePatch = resolvePatch;
-                    });
-                    // Wire shape: the updated harness is nested under `harness`.
-                    return json({ harness: descriptor({ agentModels: { instruct: 'm2' } }) });
-                }
+                        if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
+                            // Hold the answer open so the in-flight pill can be asserted.
+                            resolveStarted();
+                            await new Promise<void>((resolvePatch) => {
+                                releasePatch = resolvePatch;
+                            });
+                            // Wire shape: the updated harness is nested under `harness`.
+                            return json({ harness: descriptor({ agentModels: { instruct: 'm2' } }) });
+                        }
 
-                throw new Error(`unexpected request: ${url}`);
-            }, { root: '/api' }))
+                        throw new Error(`unexpected request: ${url}`);
+                    },
+                    { root: '/api' }
+                )
+            )
         );
     });
 
@@ -626,9 +648,7 @@ it('shows the saving state and diagnostic while a model PATCH is in flight', asy
     // "applies to new sessions" wording (the session PATCH says "next request").
     expect(pill.dataset.state).toBe('idle');
     expect(document.querySelector('.status-text')?.textContent).toBe('idle');
-    expect(pill.getAttribute('title')).toBe(
-        'agent configuration saved · applies to new sessions'
-    );
+    expect(pill.getAttribute('title')).toBe('agent configuration saved · applies to new sessions');
     expect(document.querySelector('.status-detail')?.textContent).toBe(
         'agent configuration saved · applies to new sessions'
     );
@@ -648,18 +668,23 @@ it('clears the accessible status diagnostic when the state resets', async () => 
     // cannot be re-read.
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
 
-            if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
-            if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+                    if (url === '/api') return json(bootstrap({ presets: [descriptor()] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2'] });
 
-            if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
-                return json({ error: { message: 'That model is not available to this provider.' } }, 400);
-            }
+                    if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
+                        return json({ error: { message: 'That model is not available to this provider.' } }, 400);
+                    }
 
-            throw new Error(`unexpected request: ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -720,23 +745,28 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
-            const method = init?.method;
-            calls.push({
-                url,
-                method,
-                body: init?.body === undefined ? undefined : JSON.parse(String(init.body))
-            });
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
+                    const method = init?.method;
+                    calls.push({
+                        url,
+                        method,
+                        body: init?.body === undefined ? undefined : JSON.parse(String(init.body))
+                    });
 
-            if (url === '/api') return json(bootstrap({ sessions: [saved] }));
-            // m2 is deliberately absent: a stored id must still render.
-            if (url === '/api/models') return json({ models: ['m1', 'm3'] });
-            if (url === '/api/sessions/s9' && method === 'PATCH') return json({ session: patched });
-            if (url === '/api/sessions/s9') return json({ session: saved });
+                    if (url === '/api') return json(bootstrap({ sessions: [saved] }));
+                    // m2 is deliberately absent: a stored id must still render.
+                    if (url === '/api/models') return json({ models: ['m1', 'm3'] });
+                    if (url === '/api/sessions/s9' && method === 'PATCH') return json({ session: patched });
+                    if (url === '/api/sessions/s9') return json({ session: saved });
 
-            throw new Error(`unexpected request: ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -753,9 +783,9 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
     expect(document.querySelector('.harness-note')?.textContent).toBe('');
     expect(document.querySelector<HTMLElement>('.harness-note')?.hidden).toBe(true);
     byClass('.harness-title-button', 'button').click();
-    expect(
-        document.querySelector('.session-pills-bar-dialog .session-pill-select')?.getAttribute('data-active')
-    ).toBe('true');
+    expect(document.querySelector('.session-pills-bar-dialog .session-pill-select')?.getAttribute('data-active')).toBe(
+        'true'
+    );
     byClass('.dialog-close', 'button').click();
     await flush();
     openDeck();
@@ -773,14 +803,10 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
     // R5: the entry agent of a saved conversation cannot move, so the control states that reason
     // instead of arming a promotion the session would refuse.
     expect(byClass('.agent-dialog-entry', 'button').disabled).toBe(true);
-    expect(byClass('.agent-dialog-entry', 'button').title).toBe(
-        'The entry agent is fixed for a saved conversation.'
-    );
+    expect(byClass('.agent-dialog-entry', 'button').title).toBe('The entry agent is fixed for a saved conversation.');
     // R7: a session gains agents the catalogue never advertised, so `[+]` is live here.
     expect(byClass('.agent-dialog-add', 'button').disabled).toBe(false);
-    expect(byClass('.agent-dialog-add', 'button').title).toBe(
-        'Add an agent to the team, or name a new one.'
-    );
+    expect(byClass('.agent-dialog-add', 'button').title).toBe('Add an agent to the team, or name a new one.');
     // R3: the explanation paragraph is gone; the frozen roster is the saved team, and
     // a nonmember never appears in it.
     expect(document.querySelector('.agent-dialog-note')).toBeNull();
@@ -793,9 +819,7 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
     // T5d: the `+` is the @rightless/icons `plus` glyph drawn as a decorative svg child
     // (exact `d` hardcoded) — no text node.
     expect(headerNewSession.textContent).toBe('');
-    expect(headerNewSession.querySelector('svg.session-new-glyph path')?.getAttribute('d')).toBe(
-        'M12 5v14M5 12h14'
-    );
+    expect(headerNewSession.querySelector('svg.session-new-glyph path')?.getAttribute('d')).toBe('M12 5v14M5 12h14');
     expect(headerNewSession.disabled).toBe(false);
 
     // Effective live values (not the live descriptor's map, which only has instruct)
@@ -805,9 +829,7 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
     expect(instructSelect.value).toBe('');
     expect(instructSelect.selectedOptions[0].textContent).toBe('Inherit · m2');
     expect(instructSelect.disabled).toBe(false);
-    expect(instructSelect.title).toBe(
-        'Model for Instruct. Applies to the next request in this session.'
-    );
+    expect(instructSelect.title).toBe('Model for Instruct. Applies to the next request in this session.');
     expect(optionTexts(instructSelect)).toEqual(['Inherit · m2', 'm1', 'm3']);
 
     selectConfigured('summarizer');
@@ -815,9 +837,7 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
     expect(summarizerSelect.value).toBe('');
     expect(summarizerSelect.selectedOptions[0].textContent).toBe('Inherit · m1');
     expect(summarizerSelect.disabled).toBe(false);
-    expect(summarizerSelect.title).toBe(
-        'Model for Summarizer. Applies to the next request in this session.'
-    );
+    expect(summarizerSelect.title).toBe('Model for Summarizer. Applies to the next request in this session.');
 
     // --- change one model: DRAFT, then the action PATCHes the SESSION -------
     selectConfigured('instruct');
@@ -855,9 +875,7 @@ it('edits a saved session’s live models through PATCH /sessions/:id and keeps 
     expect(modelSelects()[0].value).toBe('');
     // R3: concise visible state; the save confirmation is the pill's tooltip.
     expect(document.querySelector('.status-text')?.textContent).toBe('idle');
-    expect(document.querySelector('.status')?.getAttribute('title')).toBe(
-        'agent models saved · next request'
-    );
+    expect(document.querySelector('.status')?.getAttribute('title')).toBe('agent models saved · next request');
     expect(byClass('.status', 'span').dataset.state).toBe('idle');
 });
 
@@ -893,22 +911,27 @@ it('changes a RUNNING session’s model without cancelling the stream', async ()
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
-            const method = init?.method;
-            calls.push({
-                url,
-                method,
-                body: init?.body === undefined ? undefined : JSON.parse(String(init.body))
-            });
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
+                    const method = init?.method;
+                    calls.push({
+                        url,
+                        method,
+                        body: init?.body === undefined ? undefined : JSON.parse(String(init.body))
+                    });
 
-            if (url === '/api') return json(bootstrap({ sessions: [running] }));
-            if (url === '/api/models') return json({ models: ['m1', 'm3'] });
-            if (url === '/api/sessions/s7' && method === 'PATCH') return json({ session: patched });
-            if (url === '/api/sessions/s7') return json({ session: running });
+                    if (url === '/api') return json(bootstrap({ sessions: [running] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm3'] });
+                    if (url === '/api/sessions/s7' && method === 'PATCH') return json({ session: patched });
+                    if (url === '/api/sessions/s7') return json({ session: running });
 
-            throw new Error(`unexpected request: ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -962,9 +985,7 @@ it('changes a RUNNING session’s model without cancelling the stream', async ()
     // The save is config feedback; the session's run state stays on its tile, so the
     // header does not claim "session running".
     expect(document.querySelector('.status-text')?.textContent).toBe('idle');
-    expect(document.querySelector('.status')?.getAttribute('title')).toBe(
-        'agent models saved · next request'
-    );
+    expect(document.querySelector('.status')?.getAttribute('title')).toBe('agent models saved · next request');
     expect(byClass('.status', 'span').dataset.state).toBe('idle');
     expect(document.querySelectorAll('.tile')).toHaveLength(1);
 
@@ -988,19 +1009,24 @@ it('shows a session model-change error and keeps the last confirmed value', asyn
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
-            calls.push(`${init?.method ?? 'GET'} ${url}`);
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
+                    calls.push(`${init?.method ?? 'GET'} ${url}`);
 
-            if (url === '/api') return json(bootstrap({ sessions: [saved] }));
-            if (url === '/api/models') return json({ models: ['m1', 'm3'] });
-            if (url === '/api/sessions/s9' && init?.method === 'PATCH') {
-                return json({ error: { message: 'That model is not available to this session.' } }, 400);
-            }
-            if (url === '/api/sessions/s9') return json({ session: saved });
+                    if (url === '/api') return json(bootstrap({ sessions: [saved] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm3'] });
+                    if (url === '/api/sessions/s9' && init?.method === 'PATCH') {
+                        return json({ error: { message: 'That model is not available to this session.' } }, 400);
+                    }
+                    if (url === '/api/sessions/s9') return json({ session: saved });
 
-            throw new Error(`unexpected request: ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -1032,9 +1058,7 @@ it('shows a session model-change error and keeps the last confirmed value', asyn
     );
     expect(saved.agentModels).toEqual({ instruct: 'm2', summarizer: 'm1' });
     expect(calls).toContain('PATCH /api/sessions/s9');
-    expect(
-        calls.some((call) => call.startsWith('PATCH') && call.includes('/api/harnesses/'))
-    ).toBe(false);
+    expect(calls.some((call) => call.startsWith('PATCH') && call.includes('/api/harnesses/'))).toBe(false);
 });
 
 // T7: the harness-level default and per-agent inherit are one coherent configuration.
@@ -1051,31 +1075,34 @@ it('saves the top default and an inherit choice in one harness PATCH, then clear
     vi.stubGlobal(
         'fetch',
         vi.fn(
-            viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-                const url = String(input);
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
 
-                if (url === '/api') return json(bootstrap({ presets: [current()] }));
-                if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+                    if (url === '/api') return json(bootstrap({ presets: [current()] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2'] });
 
-                if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
-                    const request = JSON.parse(String(init.body)) as {
-                        agents: string[];
-                        entry: string;
-                        ranks: Record<string, AgentRank>;
-                        agentModels?: Record<string, string>;
-                        defaultModel?: string | null;
-                    };
-                    patches.push(request);
-                    if (request.agentModels !== undefined) storedModels = { ...request.agentModels };
-                    if (request.defaultModel !== undefined) storedDefault = request.defaultModel ?? '';
+                    if (url === '/api/harnesses/instruct' && init?.method === 'PATCH') {
+                        const request = JSON.parse(String(init.body)) as {
+                            agents: string[];
+                            entry: string;
+                            ranks: Record<string, AgentRank>;
+                            agentModels?: Record<string, string>;
+                            defaultModel?: string | null;
+                        };
+                        patches.push(request);
+                        if (request.agentModels !== undefined) storedModels = { ...request.agentModels };
+                        if (request.defaultModel !== undefined) storedDefault = request.defaultModel ?? '';
 
-                    return json({ harness: current() });
-                }
+                        return json({ harness: current() });
+                    }
 
-                if (url === '/api/harnesses/instruct') return json({ harness: current() });
+                    if (url === '/api/harnesses/instruct') return json({ harness: current() });
 
-                throw new Error(`unexpected request: ${init?.method ?? 'GET'} ${url}`);
-            }, { root: '/api' })
+                    throw new Error(`unexpected request: ${init?.method ?? 'GET'} ${url}`);
+                },
+                { root: '/api' }
+            )
         )
     );
 
@@ -1192,22 +1219,27 @@ it('sends model:null for a saved-session inherit and keeps explicit choices in t
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
-            const method = init?.method;
-            calls.push({
-                url,
-                method,
-                body: init?.body === undefined ? undefined : JSON.parse(String(init.body))
-            });
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
+                    const method = init?.method;
+                    calls.push({
+                        url,
+                        method,
+                        body: init?.body === undefined ? undefined : JSON.parse(String(init.body))
+                    });
 
-            if (url === '/api') return json(bootstrap({ sessions: [saved] }));
-            if (url === '/api/models') return json({ models: ['m1', 'm2', 'session/override', 'next/model'] });
-            if (url === '/api/sessions/s1' && method === 'PATCH') return json({ session: patched });
-            if (url === '/api/sessions/s1') return json({ session: saved });
+                    if (url === '/api') return json(bootstrap({ sessions: [saved] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2', 'session/override', 'next/model'] });
+                    if (url === '/api/sessions/s1' && method === 'PATCH') return json({ session: patched });
+                    if (url === '/api/sessions/s1') return json({ session: saved });
 
-            throw new Error(`unexpected request: ${method ?? 'GET'} ${url}`);
-        }, { root: '/api' }))
+                    throw new Error(`unexpected request: ${method ?? 'GET'} ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
     );
 
     await import('./main');
@@ -1217,10 +1249,14 @@ it('sends model:null for a saved-session inherit and keeps explicit choices in t
     openDeck();
     await flush();
 
-    // Session scope: no editable top default. Instruct's frozen explicit m2 IS its
-    // inherited baseline, so the effective value reads as inherit; Summarizer has a live
-    // override and names the same frozen baseline under inherit.
-    expect(document.querySelector('.agent-dialog-default-model')).toBeNull();
+    // Session scope gets the DEFAULT MODEL too (T7b). Its members run two different models,
+    // so there is no single default to name and option 0 states the restore instead: the two
+    // baselines differ (m2 for Instruct, the frozen default for Summarizer). Instruct's frozen
+    // explicit m2 IS its inherited baseline, so the effective value reads as inherit;
+    // Summarizer has a live override and names the same frozen baseline under inherit.
+    const top = byClass('.agent-dialog-default-model-select', 'select');
+    expect(top.value).toBe('');
+    expect(optionTexts(top)).toEqual(["Each agent's own model", 'm1', 'm2', 'next/model', 'session/override']);
     const instruct = modelSelects()[0];
     expect(instruct.value).toBe('');
     expect(instruct.options[0].textContent).toBe('Inherit · m2');
@@ -1257,6 +1293,106 @@ it('sends model:null for a saved-session inherit and keeps explicit choices in t
     ]);
 });
 
+// T7b: a saved conversation gets the DEFAULT MODEL too, and there it is a WRITE. A
+// conversation stores no `default_model` and no session route can move the frozen template's
+// one, so the choice lands on every agent that FOLLOWS the default: one bulk model map for a
+// new model, and the single-agent `model:null` route for a clear, which is the only request
+// that restores each agent's own baseline.
+it('writes a saved conversation default onto every agent that follows it', async () => {
+    const frozen = descriptor({ defaultModel: 'frozen/top' });
+    // The live map starts EQUAL to the frozen default, so both members follow it and the
+    // conversation has exactly one default to show.
+    let live: Record<string, string> = { instruct: 'frozen/top', summarizer: 'frozen/top' };
+    const current = (): SessionSnapshot =>
+        snapshot({
+            id: 's1',
+            status: 'idle',
+            model: 'm1',
+            agentModels: { ...live },
+            harnessDefinition: frozen
+        });
+    const calls: { url: string; method: string | undefined; body: unknown }[] = [];
+
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(
+            viewAwareFetch(
+                async (input: RequestInfo | URL, init?: RequestInit) => {
+                    const url = String(input);
+                    const method = init?.method;
+                    calls.push({
+                        url,
+                        method,
+                        body: init?.body === undefined ? undefined : JSON.parse(String(init.body))
+                    });
+
+                    if (url === '/api') return json(bootstrap({ sessions: [current()] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2', 'frozen/top'] });
+
+                    if (url === '/api/sessions/s1') {
+                        if (method === 'PATCH') {
+                            const body = JSON.parse(String(init?.body)) as { agent_models: Record<string, string> };
+                            live = { ...live, ...body.agent_models };
+                        }
+
+                        return json({ session: current() });
+                    }
+
+                    throw new Error(`unexpected request: ${method ?? 'GET'} ${url}`);
+                },
+                { root: '/api' }
+            )
+        )
+    );
+
+    localStorage.setItem(SESSION_KEY, 's1');
+
+    await import('./main');
+    await flush();
+    await flush();
+
+    openDeck();
+    await flush();
+
+    // The whole team runs `frozen/top`, so that is the default on show, and both agents name
+    // it as their inherit baseline.
+    const top = (): HTMLSelectElement => byClass('.agent-dialog-default-model-select', 'select');
+    expect(top().value).toBe('frozen/top');
+    expect(optionTexts(top())[0]).toBe("Each agent's own model · frozen/top");
+    expect(tabsOfModels()).toEqual(['Inherit · frozen/top', 'Inherit · frozen/top']);
+
+    // A choice is a draft until the action, then ONE bulk map for the two followers.
+    top().value = 'm2';
+    top().dispatchEvent(new Event('change', { bubbles: true }));
+    expect(calls.filter((call) => call.method === 'PATCH')).toEqual([]);
+    applyAction().click();
+    await flush();
+
+    expect(calls.filter((call) => call.method === 'PATCH')).toEqual([
+        {
+            url: '/api/sessions/s1',
+            method: 'PATCH',
+            body: { agent_models: { instruct: 'm2', summarizer: 'm2' } }
+        }
+    ]);
+    // The conversation runs m2 everywhere, and the control says so: the value it shows is a
+    // read of the team, so a save round-trips.
+    expect(top().value).toBe('m2');
+    expect(tabsOfModels()).toEqual(['m2', 'm2']);
+
+    // The clear is the `model:null` route per member — the map PATCH merges and cannot
+    // restore a baseline.
+    top().value = '';
+    top().dispatchEvent(new Event('change', { bubbles: true }));
+    applyAction().click();
+    await flush();
+
+    expect(calls.filter((call) => call.method === 'PATCH').slice(1)).toEqual([
+        { url: '/api/sessions/s1/agents/instruct', method: 'PATCH', body: { model: null } },
+        { url: '/api/sessions/s1/agents/summarizer', method: 'PATCH', body: { model: null } }
+    ]);
+});
+
 // Small reader used by the T7 harness test above: the viewed value of each roster tab's
 // model select after a save.
 function tabsOfModels(): string[] {
@@ -1285,18 +1421,21 @@ it('does not mistake the entry live model for the settings baseline when the ros
         agentModels: { instruct: 'm3', summarizer: 'm1' }
     });
     const calls: { url: string; method: string | undefined; body: unknown }[] = [];
-    const adapter = viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
+    const adapter = viewAwareFetch(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
 
-        if (url === '/api') return json(bootstrap({ sessions: [saved] }));
-        if (url === '/api/models') return json({ models: ['m1', 'm2', 'm3'] });
-        // A deployment without the session roster route: no `inherited_model` ever answers.
-        if (url === '/api/sessions/s1/agents') return json({ error: { message: 'Not found' } }, 404);
-        if (url === '/api/sessions/s1') return json({ session: init?.method === 'PATCH' ? patched : saved });
-        if (url === '/api/harnesses/instruct') return json({ harness: frozen });
+            if (url === '/api') return json(bootstrap({ sessions: [saved] }));
+            if (url === '/api/models') return json({ models: ['m1', 'm2', 'm3'] });
+            // A deployment without the session roster route: no `inherited_model` ever answers.
+            if (url === '/api/sessions/s1/agents') return json({ error: { message: 'Not found' } }, 404);
+            if (url === '/api/sessions/s1') return json({ session: init?.method === 'PATCH' ? patched : saved });
+            if (url === '/api/harnesses/instruct') return json({ harness: frozen });
 
-        throw new Error(`unexpected request: ${url}`);
-    }, { root: '/api' });
+            throw new Error(`unexpected request: ${url}`);
+        },
+        { root: '/api' }
+    );
 
     vi.stubGlobal(
         'fetch',
@@ -1322,9 +1461,7 @@ it('does not mistake the entry live model for the settings baseline when the ros
 
     // With no binding and no frozen default/override, the baseline is UNKNOWN. Neither
     // member is mislabelled as the other's model, and neither is classified as a pin.
-    const selects = () => [
-        ...document.querySelectorAll<HTMLSelectElement>('.agent-dialog-tab .agent-model-select')
-    ];
+    const selects = () => [...document.querySelectorAll<HTMLSelectElement>('.agent-dialog-tab .agent-model-select')];
     expect(selects().map((select) => select.value)).toEqual(['', '']);
     expect(selects().map((select) => select.options[0].textContent)).toEqual([
         'Inherit · model not specified',
@@ -1388,17 +1525,20 @@ it('shows unknown inherit baselines while the roster is in flight, then follows 
     vi.stubGlobal(
         'fetch',
         vi.fn(
-            viewAwareFetch(async (input: RequestInfo | URL) => {
-                const url = String(input);
+            viewAwareFetch(
+                async (input: RequestInfo | URL) => {
+                    const url = String(input);
 
-                if (url === '/api') return json(bootstrap({ sessions: [saved] }));
-                if (url === '/api/models') return json({ models: ['m1', 'm2'] });
-                if (url === '/api/sessions/s1/agents') return gate;
-                if (url === '/api/sessions/s1') return json({ session: saved });
-                if (url === '/api/harnesses/instruct') return json({ harness: frozen });
+                    if (url === '/api') return json(bootstrap({ sessions: [saved] }));
+                    if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+                    if (url === '/api/sessions/s1/agents') return gate;
+                    if (url === '/api/sessions/s1') return json({ session: saved });
+                    if (url === '/api/harnesses/instruct') return json({ harness: frozen });
 
-                throw new Error(`unexpected request: ${url}`);
-            }, { root: '/api' })
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
         )
     );
 
@@ -1409,9 +1549,7 @@ it('shows unknown inherit baselines while the roster is in flight, then follows 
     await flush();
 
     openDeck();
-    const selects = () => [
-        ...document.querySelectorAll<HTMLSelectElement>('.agent-dialog-tab .agent-model-select')
-    ];
+    const selects = () => [...document.querySelectorAll<HTMLSelectElement>('.agent-dialog-tab .agent-model-select')];
     // Before the roster answers: unknown, not the entry's live m2.
     expect(selects().map((select) => select.options[0].textContent)).toEqual([
         'Inherit · model not specified',
@@ -1456,10 +1594,7 @@ it('shows unknown inherit baselines while the roster is in flight, then follows 
     await flush();
 
     expect(selects().map((select) => select.value)).toEqual(['', '']);
-    expect(selects().map((select) => select.options[0].textContent)).toEqual([
-        'Inherit · m2',
-        'Inherit · m1'
-    ]);
+    expect(selects().map((select) => select.options[0].textContent)).toEqual(['Inherit · m2', 'Inherit · m1']);
 });
 
 // T7/R9: boot's provider lookup is fire-and-forget, so the agent dialog can be opened
@@ -1476,14 +1611,17 @@ it('fills an already-open dialog when the provider catalogue answers later', asy
     vi.stubGlobal(
         'fetch',
         vi.fn(
-            viewAwareFetch(async (input: RequestInfo | URL) => {
-                const url = String(input);
+            viewAwareFetch(
+                async (input: RequestInfo | URL) => {
+                    const url = String(input);
 
-                if (url === '/api') return json(bootstrap());
-                if (url === '/api/models') return modelsGate;
+                    if (url === '/api') return json(bootstrap());
+                    if (url === '/api/models') return modelsGate;
 
-                throw new Error(`unexpected request: ${url}`);
-            }, { root: '/api' })
+                    throw new Error(`unexpected request: ${url}`);
+                },
+                { root: '/api' }
+            )
         )
     );
 

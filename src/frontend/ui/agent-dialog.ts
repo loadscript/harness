@@ -166,12 +166,7 @@ import type { DialogHandle } from './dialog';
 // (`src/components/svg`), deep-imported so the package barrel's React layer never enters
 // this framework-free bundle. Each constant is pure inner-SVG markup mounted with innerHTML
 // into the decorative shell `createPrefixGlyph` builds (see it below).
-import {
-    ICON_CHEVRON_DOWN,
-    ICON_CHEVRON_UP,
-    ICON_CLOSE,
-    ICON_PLUS
-} from '@rightless/icons';
+import { ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CLOSE, ICON_PLUS } from '@rightless/icons';
 
 // ONE PRESET TURN — the underload agent's `prefix` field: the seeded HISTORY a NEW
 // conversation starts with, injected after every instruction system message and before the
@@ -209,10 +204,11 @@ export type AgentConfigurationApply = {
     // Model choices the reader touched: agent id → model id, or '' for "inherit"
     // (harness: delete the override; session: PATCH this one agent with `model:null`).
     models: Record<string, string>;
-    // T7: the harness-level DEFAULT MODEL draft, present ONLY when the reader changed
-    // it. Value '' means "unset" (main.ts sends `default_model:null`); a non-blank
-    // string is the new default. Never present for session scope, because a saved
-    // conversation renders the frozen default and cannot edit it.
+    // T7: the DEFAULT MODEL draft, present ONLY when the reader changed it. Value '' means
+    // "unset" — a harness save sends `default_model:null`, a session save clears every member
+    // that follows the default; a non-blank string is the new default (a harness stores it, a
+    // session gives it to every agent without its own choice). Both scopes can produce it;
+    // only the write differs, and main.ts owns which route a save takes.
     defaultModel?: string;
     // Instruction choices the reader touched: agent id → the full text the agent
     // should run, or '' for "no stored instruction", which lets the agent fall back to
@@ -503,9 +499,7 @@ const baselineInstructionOf = (options: AgentDialogOptions, name: string): strin
     // saved text is used VERBATIM (never trimmed) so a save round-trips byte-identical.
     const stored = options.instructions[name] ?? '';
 
-    return stored.trim().length > 0
-        ? stored
-        : agentDefaultInstructionOf(agentDetailsOf(options.agents, name));
+    return stored.trim().length > 0 ? stored : agentDefaultInstructionOf(agentDetailsOf(options.agents, name));
 };
 
 // ---------------------------------------------------------------------------
@@ -528,9 +522,7 @@ const PREFIX_TURN_ROLES: readonly AgentDialogPrefixTurn['role'][] = ['system', '
 // The role a `<select>` produced, or `undefined` for anything outside that contract, so a
 // stray value (an injected option, a future role) can never reach the wire through here.
 const prefixRoleOf = (value: string): AgentDialogPrefixTurn['role'] | undefined =>
-    (PREFIX_TURN_ROLES as readonly string[]).includes(value)
-        ? (value as AgentDialogPrefixTurn['role'])
-        : undefined;
+    (PREFIX_TURN_ROLES as readonly string[]).includes(value) ? (value as AgentDialogPrefixTurn['role']) : undefined;
 
 // A detached copy of a preset list: a NEW array of NEW entries. Everything that can be
 // edited goes through this, so no edit ever writes through to `options.prefixes` (the
@@ -545,8 +537,7 @@ const shownPrefixTurnsOf = (
     options: AgentDialogOptions,
     state: DialogState,
     name: string
-): readonly AgentDialogPrefixTurn[] =>
-    state.drafts.get(name)?.prefix ?? options.prefixes?.[name] ?? [];
+): readonly AgentDialogPrefixTurn[] => state.drafts.get(name)?.prefix ?? options.prefixes?.[name] ?? [];
 
 // The one writer for the preset editor: materialise a private clone on the FIRST edit,
 // let `edit` reshape it, and store it as the draft. `editDraft` also clears the last apply
@@ -627,12 +618,7 @@ const movePrefixTurn = (
 
 // Remove one entry. Removing the LAST one leaves `[]`, which the delta reports as an
 // explicit clear — the preset equivalent of clearing the instruction box by hand.
-const removePrefixTurn = (
-    options: AgentDialogOptions,
-    state: DialogState,
-    name: string,
-    index: number
-): void => {
+const removePrefixTurn = (options: AgentDialogOptions, state: DialogState, name: string, index: number): void => {
     editPrefixTurns(options, state, name, (turns) => {
         turns.splice(index, 1);
     });
@@ -652,11 +638,7 @@ const addPrefixTurn = (options: AgentDialogOptions, state: DialogState, name: st
 // The rank THIS dialog shows for one member (R20): the reader's drafted assignment
 // wins while it exists, otherwise the rank the server reports. `undefined` means no
 // rank is stated anywhere, and the UI says "rank not stated" rather than inventing one.
-const shownRankOf = (
-    options: AgentDialogOptions,
-    state: DialogState,
-    name: string
-): AgentRank | undefined => {
+const shownRankOf = (options: AgentDialogOptions, state: DialogState, name: string): AgentRank | undefined => {
     const drafted = state.drafts.get(name)?.rank;
     if (isAgentRank(drafted)) return drafted;
 
@@ -687,10 +669,7 @@ const entryTargetOf = (options: AgentDialogOptions, state: DialogState): string 
 // actually moved, and ONLY while they are on the roster the save would produce (the
 // server validates every rank key against the FINAL member set, so a leaving agent's
 // rank would be a 400).
-const rankDeltasOf = (
-    options: AgentDialogOptions,
-    state: DialogState
-): Record<string, AgentRank> => {
+const rankDeltasOf = (options: AgentDialogOptions, state: DialogState): Record<string, AgentRank> => {
     const ranks: Record<string, AgentRank> = {};
 
     for (const [name, draft] of state.drafts) {
@@ -707,19 +686,35 @@ const rankDeltasOf = (
 // while it exists; otherwise the stored value main.ts delivered through `options`.
 // The control and every per-agent inherit label read this ONE function, so a top
 // change cannot move one label without the others (the body is rebuilt on change).
+// Session scope reaches here too (T7b): main.ts delivers the model this CONVERSATION
+// runs by default — the one model every member actually runs — and the per-agent labels
+// stay on each member's own `inherited_model` baseline.
 const shownDefaultModelOf = (options: AgentDialogOptions, state: DialogState): string =>
     state.defaultModel ?? options.models.defaultModel ?? '';
+
+// T7b: the label of the session scope's unset choice. Clearing a conversation's default
+// restores each member's OWN baseline, so the option can name a model only when every
+// member's binding states the SAME one; otherwise it states the action alone. Derived from
+// `inheritedModels` — never from `SessionSnapshot.model`, which is the entry agent's live
+// model and not the baseline (the T14 rule).
+const sessionDefaultFallbackOf = (options: AgentDialogOptions): string => {
+    const known = Object.values(options.models.inheritedModels ?? {})
+        .map((model) => model.trim())
+        .filter((model) => model.length > 0);
+
+    return known.every((model) => model === known[0]) ? (known[0] ?? '') : '';
+};
 
 // Is the top default a REAL change? An untouched field never is (the draft key is
 // absent), and re-picking the stored value is not either. A stored default cleared by
 // hand differs from it and must reach the save, including the last remaining default.
 const defaultModelChangedOf = (options: AgentDialogOptions, state: DialogState): boolean =>
-    state.defaultModel !== undefined &&
-    state.defaultModel.trim() !== (options.models.defaultModel ?? '').trim();
+    state.defaultModel !== undefined && state.defaultModel.trim() !== (options.models.defaultModel ?? '').trim();
 
 // The delta the apply carries: absent when untouched OR equal to the stored value,
-// otherwise the draft verbatim (with '' meaning clear). Session scope never produces
-// one — its frozen default is not editable and the control is not rendered.
+// otherwise the draft verbatim (with '' meaning clear). Session scope produces the same
+// delta shape; only the WRITE differs (main.ts fans it out onto the members that follow
+// the default, because a conversation has no default_model field of its own).
 const defaultModelDeltaOf = (options: AgentDialogOptions, state: DialogState): string | undefined =>
     defaultModelChangedOf(options, state) ? (state.defaultModel ?? '') : undefined;
 
@@ -814,11 +809,7 @@ const changesOf = (options: AgentDialogOptions, state: DialogState): AgentConfig
 
 // The draft accessor: edits are local, and any edit clears the last apply verdict so
 // a stale "saved"/"failed" line cannot describe work in progress.
-const editDraft = (
-    state: DialogState,
-    name: string,
-    edit: (draft: AgentDraft) => void
-): void => {
+const editDraft = (state: DialogState, name: string, edit: (draft: AgentDraft) => void): void => {
     const draft = state.drafts.get(name) ?? {};
     edit(draft);
     state.drafts.set(name, draft);
@@ -1001,11 +992,7 @@ const RESERVED_AGENT_NAME = 'unknown';
 // case would still read as the same word (and the pattern already rejects capitals), so
 // the collision check folds case against the roster AND the entry agent, which a
 // drafted removal may have just taken off the strip.
-const customAgentNameError = (
-    options: AgentDialogOptions,
-    state: DialogState,
-    typed: string
-): string => {
+const customAgentNameError = (options: AgentDialogOptions, state: DialogState, typed: string): string => {
     const name = typed.trim();
 
     if (name === '') return '';
@@ -1154,11 +1141,8 @@ const createAddPicker = (options: AgentDialogOptions, state: DialogState): HTMLE
 // can never detach), and a locked team is already fully explained by the lock hint — so
 // this says exactly when the THREAD reason is the reason, and the disabled control's
 // tooltip and the visible note below can never disagree.
-const isRemovalBlockedByThread = (
-    options: AgentDialogOptions,
-    name: string,
-    isEntry: boolean
-): boolean => options.editable && !isEntry && usedByThread(options, name);
+const isRemovalBlockedByThread = (options: AgentDialogOptions, name: string, isEntry: boolean): boolean =>
+    options.editable && !isEntry && usedByThread(options, name);
 
 // R20's rank badge, now the QUICK control at the FRONT of the chip (2026-11-20).
 // It states one member's rank and cycles that member through A -> B -> C -> D -> A on
@@ -1273,7 +1257,7 @@ const createMembershipActions = (
             : armed
               ? // Cancelling must say what the reader gets back: the previous entry
                 // agent stays where it was, and nobody's rank moved.
-              `Cancel the entry-agent change, so ${label} stays a team member without starting new conversations.`
+                `Cancel the entry-agent change, so ${label} stays a team member without starting new conversations.`
               : `Make ${label} the entry agent when you save, so a new conversation starts with it. No rank changes, and this does not make it the highest-ranked agent.`;
     entry.addEventListener('click', () => {
         if (!movable) return;
@@ -1398,8 +1382,7 @@ const prefixClearTitleOf = (options: AgentDialogOptions): string =>
 
 // The reason a locked control states — the SAME `hint` main.ts supplies that `[+]`,
 // `Set as entry` and `Remove from team` carry. Never invented.
-const prefixLockReasonOf = (options: AgentDialogOptions): string =>
-    options.hint ?? 'The agent team is locked here.';
+const prefixLockReasonOf = (options: AgentDialogOptions): string => options.hint ?? 'The agent team is locked here.';
 
 // Where focus goes after a repaint that changed the list: the CONTENT box of the row the
 // reader was working on, which stays enabled wherever the rows moved (a row's own arrow
@@ -1545,9 +1528,7 @@ const createPrefixTurnsSection = (
     group.append(el('p', 'agent-dialog-label', 'Preset turns'));
     // F3: the sentence is scope-aware, because "a new conversation" is only true of a template
     // write — a conversation's own band is what ITS next turn runs (see `prefixSectionNoteOf`).
-    group.append(
-        el('p', 'agent-dialog-field-note agent-dialog-prefix-note', prefixSectionNoteOf(options))
-    );
+    group.append(el('p', 'agent-dialog-field-note agent-dialog-prefix-note', prefixSectionNoteOf(options)));
 
     if (turns.length === 0) {
         group.append(el('p', 'agent-dialog-prefix-empty', prefixEmptyNoteOf(options)));
@@ -1632,16 +1613,16 @@ const createPrefixTurnAction = (
         ? prefixLockReasonOf(options)
         : atBoundary
           ? action === 'up'
-            ? 'This is the first preset turn: it is seeded straight after the instruction.'
-            : 'This is the last preset turn: it is the newest memory a new conversation starts with.'
+              ? 'This is the first preset turn: it is seeded straight after the instruction.'
+              : 'This is the last preset turn: it is the newest memory a new conversation starts with.'
           : action === 'remove'
             ? count === 1
-              ? // The last turn of the list: removing it clears the whole preset history,
-                // and the delta reports that as an explicit []. F3: the sentence names the
-                // scope the clear lands on, so a conversation's reader is not told the
-                // current chat keeps running the old band.
-                prefixClearTitleOf(options)
-              : 'Remove this preset turn when you save.'
+                ? // The last turn of the list: removing it clears the whole preset history,
+                  // and the delta reports that as an explicit []. F3: the sentence names the
+                  // scope the clear lands on, so a conversation's reader is not told the
+                  // current chat keeps running the old band.
+                  prefixClearTitleOf(options)
+                : 'Remove this preset turn when you save.'
             : `Move this preset turn one place ${action === 'up' ? 'earlier' : 'later'} in the order a new conversation is seeded with.`;
 
     button.addEventListener('click', () => {
@@ -1677,7 +1658,9 @@ const buildContent = (options: AgentDialogOptions, state: DialogState): HTMLElem
     // Fall back to the entry agent, then to whatever the roster does hold.
     const selected = roster.includes(state.selected)
         ? state.selected
-        : (roster.includes(options.entry) ? options.entry : (roster[0] ?? options.entry));
+        : roster.includes(options.entry)
+          ? options.entry
+          : (roster[0] ?? options.entry);
     state.selected = selected;
 
     // R20: an armed entry move onto an agent that just left the roster is dropped, and
@@ -1700,36 +1683,39 @@ const buildContent = (options: AgentDialogOptions, state: DialogState): HTMLElem
     // --- the team tabs (the only listing) ----------------------------------
     const chooser = el('section', 'agent-dialog-section agent-dialog-chooser');
 
-    // T7: THE HARNESS DEFAULT MODEL. Harness scope only: a saved conversation's
-    // default is frozen with its definition, so there is no write that could move it
-    // (a session override is clearing one agent, never the template's baseline). The
-    // control sits ABOVE the tab strip because it governs every inherited member; its
-    // draft is read by every per-agent select below, and a change rebuilds the body so
-    // all `Inherit · <model>` labels move at once.
-    if (!isSessionScope(options)) {
-        const defaultRow = el('label', 'agent-dialog-default-model');
-        defaultRow.append(el('span', 'agent-dialog-label', 'Default model'));
-        defaultRow.append(
-            createDefaultModelSelect({
-                value: shownDefaultModelOf(options, state),
-                catalogue: options.models.catalogue,
-                ...(options.models.fallbackModel === undefined
-                    ? {}
-                    : { fallbackModel: options.models.fallbackModel }),
-                editable: options.editable && options.models.editable,
-                onChange: (choice: string) => {
-                    state.defaultModel = choice;
-                    state.result = undefined;
-                    // A full rebuild, not an in-place label swap: every tab's inherit
-                    // option and the top select itself must agree, and drafts (including
-                    // instruction text) live in `state`, so nothing the reader typed is
-                    // lost. The focus key puts the caret back on this select.
-                    state.paint('default-model');
-                }
-            })
-        );
-        chooser.append(defaultRow);
-    }
+    // T7: THE DEFAULT MODEL. Both scopes get it, because both have a model the inherited
+    // members run — what differs is the write. A harness template moves its stored
+    // `default_model`; a saved conversation (T7b) has no such field and no route that could
+    // move the frozen template's baseline, so main.ts writes the choice as the model of every
+    // member that follows this default (see `applySessionConfiguration`). The control sits
+    // ABOVE the tab strip because it governs every inherited member; its draft is read by
+    // every per-agent select below, and a change rebuilds the body so all `Inherit · <model>`
+    // labels move at once.
+    const isSession = isSessionScope(options);
+    const defaultRow = el('label', 'agent-dialog-default-model');
+    defaultRow.append(el('span', 'agent-dialog-label', 'Default model'));
+    defaultRow.append(
+        createDefaultModelSelect({
+            value: shownDefaultModelOf(options, state),
+            catalogue: options.models.catalogue,
+            ...(isSession
+                ? { session: true, fallbackModel: sessionDefaultFallbackOf(options) }
+                : options.models.fallbackModel === undefined
+                  ? {}
+                  : { fallbackModel: options.models.fallbackModel }),
+            editable: options.editable && options.models.editable,
+            onChange: (choice: string) => {
+                state.defaultModel = choice;
+                state.result = undefined;
+                // A full rebuild, not an in-place label swap: every tab's inherit
+                // option and the top select itself must agree, and drafts (including
+                // instruction text) live in `state`, so nothing the reader typed is
+                // lost. The focus key puts the caret back on this select.
+                state.paint('default-model');
+            }
+        })
+    );
+    chooser.append(defaultRow);
 
     const tabs = el('div', 'agent-dialog-tabs');
     tabs.setAttribute('role', 'tablist');
@@ -1904,11 +1890,7 @@ const buildContent = (options: AgentDialogOptions, state: DialogState): HTMLElem
     // A session's picker also opens when the catalogue is exhausted, because the
     // "New agent" form is still something to offer there (R7). A catalogue-only host has
     // nothing left to add, so it renders no empty group.
-    if (
-        state.adding &&
-        options.editable &&
-        (addable.length > 0 || allowsCustomAgent(options))
-    ) {
+    if (state.adding && options.editable && (addable.length > 0 || allowsCustomAgent(options))) {
         const picker = createAddPicker(options, state);
         if (picker !== undefined) chooser.append(picker);
     }
@@ -2015,8 +1997,7 @@ const buildContent = (options: AgentDialogOptions, state: DialogState): HTMLElem
 
     const note = el('p', 'agent-dialog-footer-note', '');
     note.id = 'agent-dialog-footer-note';
-    note.textContent =
-        state.result === undefined ? footerNoteOf(options, state) : state.result.message;
+    note.textContent = state.result === undefined ? footerNoteOf(options, state) : state.result.message;
 
     // A failed save gets its own status line (role=status), so the reader who pressed
     // the action hears the refusal even though the dialog stayed open.
@@ -2188,9 +2169,7 @@ const focusKeyOf = (root: HTMLElement): string | undefined => {
     if (instruction !== null) {
         // The caret travels with the key, so a rebuild cannot restart the reader at
         // the beginning of a long instruction.
-        return `instruction:${instruction.getAttribute('aria-label') ?? ''}:${
-            instruction.selectionStart ?? 0
-        }`;
+        return `instruction:${instruction.getAttribute('aria-label') ?? ''}:${instruction.selectionStart ?? 0}`;
     }
 
     const apply = active.closest<HTMLButtonElement>('.agent-dialog-apply');
@@ -2268,9 +2247,7 @@ const targetOf = (root: HTMLElement, key: string): HTMLElement | null => {
     }
 
     if (kind === 'rank') {
-        return root.querySelector<HTMLElement>(
-            `.agent-dialog-agent-rank[data-agent="${rest}"]`
-        );
+        return root.querySelector<HTMLElement>(`.agent-dialog-agent-rank[data-agent="${rest}"]`);
     }
 
     if (kind === 'tab') {
@@ -2467,11 +2444,7 @@ export const openAgentDialog = (initial: AgentDialogOptions): AgentDialog => {
 
             // An open picker with nothing left to add would render an empty group — but
             // a session's picker still has the name form, so it stays open (R7).
-            if (
-                state.adding &&
-                !allowsCustomAgent(next) &&
-                addableOf(next, state).length === 0
-            ) {
+            if (state.adding && !allowsCustomAgent(next) && addableOf(next, state).length === 0) {
                 state.adding = false;
             }
 

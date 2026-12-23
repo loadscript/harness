@@ -44,7 +44,13 @@
 /* T7: the harness DEFAULT MODEL row, above the roster strip. One caption and the
    select share a line; the select takes the remaining width so the model id is
    readable without widening the dialog. It is a <label>, so the caption is also the
-   select's visible/accessibility name. */
+   select's visible/accessibility name.
+
+   The select itself is painted by the shared `.field-input` frame it carries in
+   `ui/agents.ts` (background, border, mono text) — the same primitive every other
+   select in the dialog uses. This rule only does the layout: `flex-basis` is what
+   gives the select the leftover width, and `width: auto` drops `.field-input`'s
+   `width: 100%` so the caption keeps its own share of the line. */
 .agent-dialog-default-model {
     display: flex;
     align-items: center;
@@ -54,6 +60,7 @@
 
 .agent-dialog-default-model-select {
     flex: 1;
+    width: auto;
     min-width: 0;
 }
 

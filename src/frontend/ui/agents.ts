@@ -168,6 +168,11 @@ export type AgentModelSelect = {
     // `fallbackModel` when it is unset), and the inherit option is labelled with the
     // result. The dialog replaces this on every top-control change and rebuilds the
     // body, so all per-agent labels move immediately; the deck passes the stored value.
+    //
+    // T7b: a SAVED conversation also carries it, and there it is ONLY the DEFAULT MODEL
+    // row's value (the model this conversation runs by default). It never feeds a per-agent
+    // inherit label in session scope, because `session: true` makes every member resolve
+    // against `inheritedModels` instead (see `createAgentModelSelect`).
     defaultModel?: string;
     // T7 (session scope): agent id -> the server's `SessionAgentBinding.inherited_model`.
     // This is the creation-time baseline a `model: null` patch restores (an explicit
@@ -191,6 +196,14 @@ export type AgentModelSelect = {
 // "Inherit" is now the honest description of the action, and the model id after the
 // separator is what a reader needs to decide whether the default is right.
 const INHERIT_MODEL_PREFIX = 'Inherit · ';
+
+// T7: the label of the DEFAULT MODEL row's unset option, per scope. Harness scope names the
+// one model an unset default resolves to (the session/global model). A saved conversation has
+// no writable session model, so clearing its default restores EACH agent's own
+// `inherited_model` baseline, and the label says that rather than naming one model; the
+// baseline is appended after the separator only when every member states the same one.
+const USE_SESSION_MODEL_PREFIX = 'Use session model · ';
+const EACH_AGENT_MODEL_LABEL = "Each agent's own model";
 
 // Shown when no effective model is known (a blank setting before the server
 // default arrives). The label still leads with "Inherit" (T7) so the choice is
@@ -237,10 +250,7 @@ let nextId = 0;
 // Exported so the shared agent dialog (ui/agent-dialog.ts) renders instructions for
 // the exact same descriptor set, with the same fallback for a member the catalogue
 // no longer advertises (a saved session can name an agent the server dropped).
-export const agentDetailsOf = (
-    agents: readonly AgentDescriptor[],
-    name: string
-): AgentDescriptor =>
+export const agentDetailsOf = (agents: readonly AgentDescriptor[], name: string): AgentDescriptor =>
     agents.find((agent) => agent.name === name) ?? {
         name,
         title: 'Agent',
@@ -288,10 +298,7 @@ export const displayTitleOf = (agent: AgentDescriptor): string =>
 // `summary` defaults to the picker's neutral wording; a caller passes its own label so
 // a collapsed entry is identifiable in a list of many agents. Keeping ONE builder means
 // the picker markup/classes cannot drift, and `styles.css` already paints `.agent-detail*`.
-export const createAgentPresetDetail = (
-    agent: AgentDescriptor,
-    summary = 'default instruction'
-): HTMLElement => {
+export const createAgentPresetDetail = (agent: AgentDescriptor, summary = 'default instruction'): HTMLElement => {
     const detail = el('details', 'agent-detail');
     detail.append(el('summary', 'agent-detail-summary', summary));
 
@@ -343,11 +350,7 @@ export const createAgentPresetDetail = (
 // MODEL label above it.
 // The select itself is exported so the compact composer control can reuse the
 // EXACT option rules instead of maintaining a second copy.
-export const createAgentModelSelect = (
-    name: string,
-    title: string,
-    models: AgentModelSelect
-): HTMLSelectElement => {
+export const createAgentModelSelect = (name: string, title: string, models: AgentModelSelect): HTMLSelectElement => {
     const select = el('select', 'agent-model-select field-select');
     select.setAttribute('aria-label', `Model for ${title}`);
 
@@ -417,31 +420,48 @@ export const createAgentModelSelect = (
     return select;
 };
 
-// T7: the harness-scope DEFAULT MODEL control that sits above the tab strip. It edits
-// the harness-level `default_model` as a DRAFT (main.ts writes it in the same harness
-// PATCH as the agent overrides). The unset option is option 0 with value '' and the
-// label `Use session model · <id>` — clearing is a real, explicit choice; `null` is
-// what reaches the wire. Every catalogue id is listed (including the session model's
-// own id), because pinning the default is different from following the session model.
+// T7: the DEFAULT MODEL control that sits above the tab strip. Harness scope edits the
+// harness-level `default_model` as a DRAFT (main.ts writes it in the same harness PATCH as
+// the agent overrides). T7b: a SAVED CONVERSATION gets the same control, and there it edits
+// the model every agent WITHOUT its own choice runs in this conversation — main.ts writes it
+// as that agent's model for exactly the members following the default, because no session
+// route can move the frozen template's baseline. The unset option is option 0 with value ''
+// — clearing is a real, explicit choice; `null` is what reaches the harness wire, and a
+// `model: null` per member reaches the session one. Every catalogue id is listed (including
+// the fallback's own id), because pinning the default is different from following it.
 export type AgentDefaultModelSelect = {
     value: string;
     catalogue: readonly string[];
-    // The session/global model the unset choice resolves to; '' means unknown.
+    // The model the unset choice resolves to; '' means unknown. Harness scope: the
+    // session/global model. Session scope: the ONE baseline every member's binding states,
+    // which is what a clear restores; '' when the members' baselines differ, and the label
+    // then names the action instead of a model.
     fallbackModel?: string;
+    // True when the control edits a SAVED conversation rather than the harness template.
+    // It changes the wording of the unset choice and of the tooltip; the enabled state
+    // still comes from `editable`.
+    session?: boolean;
     editable: boolean;
     onChange?: (value: string) => void;
 };
 
 export const createDefaultModelSelect = (options: AgentDefaultModelSelect): HTMLSelectElement => {
-    const select = el('select', 'agent-dialog-default-model-select field-select');
+    // `field-input` is the shared frame (background, border, mono text) every other select in
+    // the app carries: `field-select` alone only sets the cursor, and an unframed native
+    // select paints its own light box inside this dark sheet.
+    const select = el('select', 'agent-dialog-default-model-select field-input field-select');
     select.setAttribute('aria-label', 'Default model');
 
     const fallback = options.fallbackModel?.trim() ?? '';
-    const unset = el(
-        'option',
-        undefined,
-        `Use session model · ${fallback.length > 0 ? fallback : UNKNOWN_MODEL_LABEL}`
-    );
+    const isSession = options.session === true;
+    // Harness scope always names a model (the honest "not specified" when it cannot); a
+    // saved conversation whose members' baselines differ states the action alone.
+    const unsetLabel = isSession
+        ? fallback.length > 0
+            ? `${EACH_AGENT_MODEL_LABEL} · ${fallback}`
+            : EACH_AGENT_MODEL_LABEL
+        : `${USE_SESSION_MODEL_PREFIX}${fallback.length > 0 ? fallback : UNKNOWN_MODEL_LABEL}`;
+    const unset = el('option', undefined, unsetLabel);
     unset.value = '';
     select.append(unset);
 
@@ -463,7 +483,9 @@ export const createDefaultModelSelect = (options: AgentDefaultModelSelect): HTML
     select.title = options.editable
         ? options.onChange === undefined
             ? 'Default model editing is unavailable.'
-            : 'The model every agent without an explicit model inherits. Saved on this harness template for new sessions.'
+            : isSession
+              ? 'The model every agent without its own choice runs. Saving sets it for each agent that follows this default in this conversation.'
+              : 'The model every agent without an explicit model inherits. Saved on this harness template for new sessions.'
         : 'Default model cannot be changed here.';
 
     select.addEventListener('change', () => {
@@ -519,11 +541,7 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
     const summaryChevron = createGlyphMark(ICON_CHEVRON_DOWN, 'agent-summary-icon');
     summary.append(
         el('span', 'agent-summary-label', teamLabel),
-        el(
-            'span',
-            'agent-summary-meta',
-            `${options.members.length} agent${options.members.length === 1 ? '' : 's'}`
-        ),
+        el('span', 'agent-summary-meta', `${options.members.length} agent${options.members.length === 1 ? '' : 's'}`),
         summaryChevron
     );
 
@@ -550,13 +568,7 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
     // A disclosure, not a modal: the rest of the page stays operable.
     picker.setAttribute('role', 'group');
     picker.setAttribute('aria-label', 'Add an existing agent');
-    picker.append(
-        el(
-            'p',
-            'agent-picker-hint',
-            'Choose an existing agent. You can edit its instruction after adding.'
-        )
-    );
+    picker.append(el('p', 'agent-picker-hint', 'Choose an existing agent. You can edit its instruction after adding.'));
 
     const addButton = el('button', 'agent-add');
     addButton.type = 'button';
@@ -645,9 +657,7 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
     // This is the graceful fallback for R2's "selected member was removed" case;
     // the caller's stale name is simply ignored and can never blank the deck.
     let frontName =
-        options.front !== undefined && options.members.includes(options.front)
-            ? options.front
-            : options.entry;
+        options.front !== undefined && options.members.includes(options.front) ? options.front : options.entry;
 
     // Paint the whole deck from `frontName`. CSS does the geometry purely from
     // `data-front` (styles.css `.agent-tile[data-front='true']` gets `order: -1`
@@ -710,8 +720,7 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
         if (focusCard) {
             const front = deck.find((entry) => entry.name === frontName);
             if (front !== undefined) {
-                const liveSelect =
-                    front.select !== null && !front.select.disabled ? front.select : null;
+                const liveSelect = front.select !== null && !front.select.disabled ? front.select : null;
 
                 if (!front.main.disabled) {
                     front.tile.removeAttribute('tabindex');
@@ -797,11 +806,7 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
         // reach it with `delegate`, and it cannot delegate either (../shared/harness-api.ts
         // `HarnessCard.ranks`). The tooltip says so, because the stepper invites a press and
         // the reader should know what assigning a letter actually unlocks.
-        const value = el(
-            'span',
-            'agent-rank-value',
-            stated === undefined ? 'rank not stated' : rankLabelOf(stated)
-        );
+        const value = el('span', 'agent-rank-value', stated === undefined ? 'rank not stated' : rankLabelOf(stated));
 
         value.title =
             stated === undefined
@@ -877,10 +882,14 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
         // The press is a VIEW/inspection action, never a promotion: R20 removed the
         // single "make primary" press, so the name button opens that member's
         // configuration when the host has one and otherwise just fronts the card.
-        main.setAttribute('aria-label', `Configure ${label} · ${tileRank === undefined ? 'rank not stated' : rankLabelOf(tileRank)}`);
-        main.title = options.onConfigure === undefined
-            ? `View ${label}. Rank and entry are set with the controls on this card.`
-            : `Open ${label}’s configuration. Rank and entry are set with the controls on this card.`;
+        main.setAttribute(
+            'aria-label',
+            `Configure ${label} · ${tileRank === undefined ? 'rank not stated' : rankLabelOf(tileRank)}`
+        );
+        main.title =
+            options.onConfigure === undefined
+                ? `View ${label}. Rank and entry are set with the controls on this card.`
+                : `Open ${label}’s configuration. Rank and entry are set with the controls on this card.`;
 
         main.append(el('span', 'agent-tile-name', label));
         main.addEventListener('click', () => {
@@ -911,8 +920,7 @@ export const createAgentRow = (options: AgentRowOptions): HTMLElement => {
         // The last agent is the entry point: removing it would leave nothing to
         // run, so it is disabled rather than silently rejected.
         remove.disabled = !options.editable || options.members.length <= 1;
-        remove.title =
-            options.members.length <= 1 ? 'A harness needs at least one agent.' : `Remove ${label}`;
+        remove.title = options.members.length <= 1 ? 'A harness needs at least one agent.' : `Remove ${label}`;
         remove.addEventListener('click', () => {
             if (!options.editable || options.members.length <= 1) return;
             options.onRemove(name);

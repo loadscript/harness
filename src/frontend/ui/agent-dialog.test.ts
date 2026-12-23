@@ -154,10 +154,7 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-const byClass = <K extends keyof HTMLElementTagNameMap>(
-    selector: string,
-    tag: K
-): HTMLElementTagNameMap[K] => {
+const byClass = <K extends keyof HTMLElementTagNameMap>(selector: string, tag: K): HTMLElementTagNameMap[K] => {
     const found = document.querySelector<HTMLElementTagNameMap[K]>(selector);
     if (found === null) throw new Error(`missing element ${selector}`);
 
@@ -166,10 +163,7 @@ const byClass = <K extends keyof HTMLElementTagNameMap>(
 
 const instructionBox = (): HTMLTextAreaElement => byClass('.agent-dialog-instruction', 'textarea');
 const modelSelect = (name?: string): HTMLSelectElement => {
-    const agent =
-        name ??
-        byClass('.agent-dialog-tab[aria-selected="true"]', 'div').dataset.agent ??
-        '';
+    const agent = name ?? byClass('.agent-dialog-tab[aria-selected="true"]', 'div').dataset.agent ?? '';
 
     return byClass(`.agent-dialog-tab[data-agent="${agent}"] .agent-model-select`, 'select');
 };
@@ -245,18 +239,14 @@ const clickCreate = (): void => {
 };
 
 const pressEnterInNameField = (): void => {
-    customInput().dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
-    );
+    customInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
 };
 
 // The panel's own words: the footer's scope promise and every inline note (the drafted
 // "joins when you save" line and the R6 in-use line share the note class).
 const footerNote = (): string => byClass('.agent-dialog-footer-note', 'p').textContent ?? '';
 const fieldNotes = (): (string | null)[] =>
-    [...document.querySelectorAll<HTMLElement>('.agent-dialog-field-note')].map(
-        (node) => node.textContent
-    );
+    [...document.querySelectorAll<HTMLElement>('.agent-dialog-field-note')].map((node) => node.textContent);
 
 const typeInstruction = (text: string): void => {
     const box = instructionBox();
@@ -281,8 +271,7 @@ const chooseModel = (id: string): void => {
 // ---------------------------------------------------------------------------
 const prefixSection = (): HTMLElement => byClass('.agent-dialog-prefixes', 'div');
 
-const prefixRows = (): HTMLElement[] =>
-    [...prefixSection().querySelectorAll<HTMLElement>('.agent-dialog-prefix-row')];
+const prefixRows = (): HTMLElement[] => [...prefixSection().querySelectorAll<HTMLElement>('.agent-dialog-prefix-row')];
 
 // `[role, content]` per row, in the order the agent would be seeded with them.
 const prefixTurns = (): [string, string][] =>
@@ -292,18 +281,14 @@ const prefixTurns = (): [string, string][] =>
     ]);
 
 const prefixRoleSelect = (index: number): HTMLSelectElement => {
-    const found = prefixRows()[index]?.querySelector<HTMLSelectElement>(
-        '.agent-dialog-prefix-role'
-    );
+    const found = prefixRows()[index]?.querySelector<HTMLSelectElement>('.agent-dialog-prefix-role');
     if (found === undefined) throw new Error(`missing role select on preset turn ${index}`);
 
     return found;
 };
 
 const prefixContentBox = (index: number): HTMLTextAreaElement => {
-    const found = prefixRows()[index]?.querySelector<HTMLTextAreaElement>(
-        '.agent-dialog-prefix-content'
-    );
+    const found = prefixRows()[index]?.querySelector<HTMLTextAreaElement>('.agent-dialog-prefix-content');
     if (found === undefined) throw new Error(`missing content box on preset turn ${index}`);
 
     return found;
@@ -393,7 +378,9 @@ describe('the roster strip', () => {
         expect(entryButton().disabled).toBe(true);
         expect(entryButton().title).toBe('Instruct is already the entry agent.');
         expect(removeButton().disabled).toBe(true);
-        expect(removeButton().title).toBe('The entry agent is always part of the team: every harness needs an entry point.');
+        expect(removeButton().title).toBe(
+            'The entry agent is always part of the team: every harness needs an entry point.'
+        );
     });
 
     it('never lists an agent the team does not select', () => {
@@ -437,9 +424,7 @@ describe('the roster strip', () => {
 
     it('seeds the stored text verbatim and offers no revert control (R4)', async () => {
         const apply = applyOf();
-        dialog = openAgentDialog(
-            base({ instructions: { research: 'Investigate twice.' }, onApply: apply.onApply })
-        );
+        dialog = openAgentDialog(base({ instructions: { research: 'Investigate twice.' }, onApply: apply.onApply }));
 
         selectAgent('research');
 
@@ -476,13 +461,9 @@ describe('the quick chip controls', () => {
             byClass(`.agent-dialog-tab[data-agent="${name}"] .agent-dialog-agent-rank`, 'button');
 
         // The badge is the FIRST control in the chip and, for the entry agent, starts at A.
-        expect(
-            byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').firstElementChild
-        ).toBe(badgeOf('instruct'));
+        expect(byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').firstElementChild).toBe(badgeOf('instruct'));
         expect(badgeOf('instruct').textContent).toBe('A');
-        expect(badgeOf('instruct').getAttribute('aria-label')).toBe(
-            'Change Instruct from Rank A to Rank B'
-        );
+        expect(badgeOf('instruct').getAttribute('aria-label')).toBe('Change Instruct from Rank A to Rank B');
 
         for (const [letter, next] of [
             ['B', 'C'],
@@ -496,9 +477,9 @@ describe('the quick chip controls', () => {
                 `Change Instruct from Rank ${letter} to Rank ${next}`
             );
             // The quick path is rank-only: selecting another agent is a separate press.
-            expect(
-                byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').getAttribute('aria-selected')
-            ).toBe('true');
+            expect(byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').getAttribute('aria-selected')).toBe(
+                'true'
+            );
         }
 
         expect(byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').dataset.rank).toBe('A');
@@ -508,26 +489,19 @@ describe('the quick chip controls', () => {
         const apply = applyOf();
         dialog = openAgentDialog(base({ onApply: apply.onApply }));
 
-        const selects = [
-            ...document.querySelectorAll<HTMLSelectElement>('.agent-dialog-tab .agent-model-select')
-        ];
+        const selects = [...document.querySelectorAll<HTMLSelectElement>('.agent-dialog-tab .agent-model-select')];
         expect(selects.map((select) => select.getAttribute('aria-label'))).toEqual([
             'Model for Instruct',
             'Model for Researcher'
         ]);
 
         // The researcher's chip is NOT the viewed one; its select is still live.
-        const research = byClass(
-            '.agent-dialog-tab[data-agent="research"] .agent-model-select',
-            'select'
-        );
+        const research = byClass('.agent-dialog-tab[data-agent="research"] .agent-model-select', 'select');
         expect(research.disabled).toBe(false);
         research.value = 'm2';
         research.dispatchEvent(new Event('change', { bubbles: true }));
 
-        expect(byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').getAttribute('aria-selected')).toBe(
-            'true'
-        );
+        expect(byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').getAttribute('aria-selected')).toBe('true');
         expect(apply.calls).toEqual([]);
 
         // A rebuild keeps each member's own draft: switching away and back must not
@@ -554,10 +528,7 @@ describe('the quick chip controls', () => {
     it('reports the saved-conversation rank rule instead of silently ignoring the press', () => {
         dialog = openAgentDialog(base({ canAssignRanks: false }));
 
-        const badge = byClass(
-            '.agent-dialog-tab[data-agent="instruct"] .agent-dialog-agent-rank',
-            'button'
-        );
+        const badge = byClass('.agent-dialog-tab[data-agent="instruct"] .agent-dialog-agent-rank', 'button');
         expect(badge.getAttribute('aria-disabled')).toBe('true');
         expect(badge.textContent).toBe('A');
 
@@ -567,12 +538,9 @@ describe('the quick chip controls', () => {
             'A saved conversation keeps the ranks its harness template defines; start a new session to change them.'
         );
         // Nothing was drafted: the badge still states the server's letter.
-        expect(
-            byClass(
-                '.agent-dialog-tab[data-agent="instruct"] .agent-dialog-agent-rank',
-                'button'
-            ).textContent
-        ).toBe('A');
+        expect(byClass('.agent-dialog-tab[data-agent="instruct"] .agent-dialog-agent-rank', 'button').textContent).toBe(
+            'A'
+        );
         expect(applyButton().textContent).toBe('Save configuration');
     });
 
@@ -598,9 +566,9 @@ describe('the keyboard', () => {
         dialog = openAgentDialog(base());
 
         // Roving tabindex: only the selected badge is in the tab order.
-        expect(
-            [...document.querySelectorAll<HTMLElement>('.agent-dialog-tab')].map((tab) => tab.tabIndex)
-        ).toEqual([0, -1]);
+        expect([...document.querySelectorAll<HTMLElement>('.agent-dialog-tab')].map((tab) => tab.tabIndex)).toEqual([
+            0, -1
+        ]);
 
         const first = byClass('.agent-dialog-tab[data-agent="instruct"]', 'div');
         first.focus();
@@ -611,9 +579,9 @@ describe('the keyboard', () => {
         expect(tabsOf().map((tab) => tab[2])).toEqual([false, true]);
         expect(document.activeElement).toBe(document.querySelector('.agent-dialog-tab[data-agent="research"]'));
         expect(byClass('.agent-dialog-config', 'section').dataset.agent).toBe('research');
-        expect(
-            [...document.querySelectorAll<HTMLElement>('.agent-dialog-tab')].map((tab) => tab.tabIndex)
-        ).toEqual([-1, 0]);
+        expect([...document.querySelectorAll<HTMLElement>('.agent-dialog-tab')].map((tab) => tab.tabIndex)).toEqual([
+            -1, 0
+        ]);
 
         pressKey('ArrowRight');
         expect(tabsOf().map((tab) => tab[2])).toEqual([true, false]);
@@ -645,9 +613,7 @@ describe('the add picker', () => {
         // decorative svg child (exact `d` hardcoded; a redraw in the icon package must fail
         // here) — no text node, and the accessible name is the button's own `aria-label`.
         expect(addButton().textContent).toBe('');
-        expect(addButton().querySelector('svg.agent-dialog-add-glyph')?.getAttribute('viewBox')).toBe(
-            '0 0 24 24'
-        );
+        expect(addButton().querySelector('svg.agent-dialog-add-glyph')?.getAttribute('viewBox')).toBe('0 0 24 24');
         expect(addButton().querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
         expect(addButton().querySelector('svg')?.getAttribute('focusable')).toBe('false');
         expect(addButton().querySelector('path')?.getAttribute('d')).toBe('M12 5v14M5 12h14');
@@ -836,9 +802,7 @@ describe('the preset read (onRequestPreset)', () => {
         const { onApply } = applySpyOf(apply);
         const preset = presetOf();
 
-        dialog = openAgentDialog(
-            base({ members: ['instruct'], onApply, onRequestPreset: preset.onRequestPreset })
-        );
+        dialog = openAgentDialog(base({ members: ['instruct'], onApply, onRequestPreset: preset.onRequestPreset }));
 
         byClass('.agent-dialog-tab[data-agent="instruct"]', 'div').focus();
 
@@ -890,9 +854,7 @@ describe('the preset read (onRequestPreset)', () => {
             ['research', '', false],
             ['reviewer', 'true', true]
         ]);
-        expect(
-            document.querySelector('.agent-dialog-tab[data-agent="reviewer"] .agent-dialog-agent-state')
-        ).toBeNull();
+        expect(document.querySelector('.agent-dialog-tab[data-agent="reviewer"] .agent-dialog-agent-state')).toBeNull();
         expect(byClass('.agent-dialog-config', 'section').dataset.agent).toBe('reviewer');
         expect(
             [...document.querySelectorAll<HTMLElement>('.agent-dialog-field-note')].map((node) => node.textContent)
@@ -1084,9 +1046,7 @@ describe('the one instruction editor (R4/R5)', () => {
     it('seeds the honest blank for an agent the library does not advertise', () => {
         const preset = presetOf();
 
-        dialog = openAgentDialog(
-            base({ members: ['instruct', 'legacy'], onRequestPreset: preset.onRequestPreset })
-        );
+        dialog = openAgentDialog(base({ members: ['instruct', 'legacy'], onRequestPreset: preset.onRequestPreset }));
 
         selectAgent('legacy');
 
@@ -1350,9 +1310,7 @@ describe('the transactional action', () => {
     it('discards every draft when the dialog is dismissed', () => {
         const apply = applyOf();
         const closed: string[] = [];
-        dialog = openAgentDialog(
-            base({ onApply: apply.onApply, onClose: () => closed.push('closed') })
-        );
+        dialog = openAgentDialog(base({ onApply: apply.onApply, onClose: () => closed.push('closed') }));
 
         typeInstruction('Never saved.');
         chooseModel('m2');
@@ -1381,12 +1339,13 @@ describe('the transactional action', () => {
     });
 });
 
-// T7: THE HARNESS DEFAULT MODEL. Harness scope gets the top control above the roster
-// strip; session scope does not, because the frozen definition's default cannot move.
-// Every per-agent inherit label reads the same draft, so one change updates them all
-// before anything is sent, and the delta stays local until the action.
-describe('the harness default model', () => {
-    it('sits above the tab strip, labels the stored default, and is absent for a session', () => {
+// T7/T7b: THE DEFAULT MODEL. Both scopes get the top control above the roster strip: a
+// harness template edits its stored `default_model`, a saved conversation edits the model
+// every agent WITHOUT its own choice runs. Every per-agent inherit label reads the same
+// draft, so one change updates them all before anything is sent, and the delta stays local
+// until the action.
+describe('the default model', () => {
+    it('sits above the tab strip in both scopes and words the unset choice per scope', () => {
         dialog = openAgentDialog(
             base({
                 models: {
@@ -1401,6 +1360,9 @@ describe('the harness default model', () => {
 
         const select = byClass('.agent-dialog-default-model-select', 'select');
         expect(select.getAttribute('aria-label')).toBe('Default model');
+        // The shared `.field-input` frame, not a bare native select: an unframed one paints
+        // its own light box inside this dark sheet.
+        expect(select.className).toBe('agent-dialog-default-model-select field-input field-select');
         expect([...select.options].map((option) => option.textContent)).toEqual([
             'Use session model · m1',
             'm1',
@@ -1432,8 +1394,59 @@ describe('the harness default model', () => {
             })
         );
 
-        expect(document.querySelector('.agent-dialog-default-model')).toBeNull();
+        // T7b: a saved conversation gets the same control. Its default is derived from the
+        // team (Instruct runs m2, Researcher its baseline), so option 0 states the restore and
+        // names the baseline the clear puts both agents back on.
+        const session = byClass('.agent-dialog-default-model-select', 'select');
+        expect(session.disabled).toBe(false);
+        expect([...session.options].map((option) => option.textContent)).toEqual([
+            "Each agent's own model · frozen/default",
+            'm1',
+            'm2'
+        ]);
+        expect(session.value).toBe('');
         expect(modelSelect('instruct').options[0].textContent).toBe('Inherit · frozen/default');
+    });
+
+    it('drafts a saved conversation default and sends it as one delta', async () => {
+        const apply = applyOf();
+        dialog = openAgentDialog(
+            base({
+                scope: 'session',
+                models: {
+                    models: {},
+                    catalogue: ['m1', 'm2'],
+                    defaultModel: 'frozen/default',
+                    inheritedModels: { instruct: 'frozen/default', research: 'frozen/default' },
+                    editable: true,
+                    session: true
+                },
+                onApply: apply.onApply
+            })
+        );
+
+        // Both members run the same baseline, so the conversation HAS a default on show.
+        const select = byClass('.agent-dialog-default-model-select', 'select');
+        expect(select.value).toBe('frozen/default');
+
+        select.value = 'm2';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(apply.calls).toEqual([]);
+        applyButton().click();
+        await flush();
+
+        // The dialog hands main.ts the ONE fact it changed; fanning it out onto the members is
+        // the shell's job, because only the shell knows the session routes.
+        expect(apply.calls).toEqual([
+            {
+                agent: 'instruct',
+                models: {},
+                instructions: {},
+                add: [],
+                remove: [],
+                defaultModel: 'm2'
+            }
+        ]);
     });
 
     it('updates every inherited label from the draft and sends one default delta', async () => {
@@ -1451,9 +1464,7 @@ describe('the harness default model', () => {
         expect(apply.calls).toEqual([]);
         expect(byClass('.agent-dialog-default-model-select', 'select').value).toBe('m2');
         expect(tabsOf().map((tab) => tab[4])).toEqual(['Inherit · m2', 'Inherit · m2']);
-        expect(applyButton().title).toBe(
-            'Save this configuration. Closing the dialog saves nothing.'
-        );
+        expect(applyButton().title).toBe('Save this configuration. Closing the dialog saves nothing.');
 
         applyButton().click();
         await flush();
@@ -1621,7 +1632,11 @@ describe('live refresh while open', () => {
         box.setSelectionRange(5, 5);
         expect(document.activeElement).toBe(box);
 
-        dialog.update(base({ models: { models: { research: 'm2' }, catalogue: ['m1', 'm2'], fallbackModel: 'm1', editable: true } }));
+        dialog.update(
+            base({
+                models: { models: { research: 'm2' }, catalogue: ['m1', 'm2'], fallbackModel: 'm1', editable: true }
+            })
+        );
 
         const rebuilt = instructionBox();
         expect(rebuilt).not.toBe(box);
@@ -1694,9 +1709,7 @@ describe('honest restrictions and lifecycle', () => {
 
         // Every locked control carries the real reason instead of a paragraph.
         expect(instructionBox().disabled).toBe(true);
-        expect(instructionBox().title).toBe(
-            'Wait for the current run to finish before changing this instruction.'
-        );
+        expect(instructionBox().title).toBe('Wait for the current run to finish before changing this instruction.');
         expect(addButton().disabled).toBe(true);
         expect(addButton().title).toBe(hint);
         expect(entryButton().disabled).toBe(true);
@@ -1852,9 +1865,7 @@ describe('the session scope (R5)', () => {
         );
 
         expect(instructionBox().disabled).toBe(true);
-        expect(instructionBox().title).toBe(
-            'Wait for the current run to finish before changing this instruction.'
-        );
+        expect(instructionBox().title).toBe('Wait for the current run to finish before changing this instruction.');
         expect(footerNote()).toBe(
             'Models only here · this conversation keeps the team and instructions it started with.'
         );
@@ -1872,9 +1883,7 @@ describe('a custom agent in a session (R7)', () => {
     it('creates a badge from a typed name with an empty editable instruction', async () => {
         const apply = applyOf();
         const preset = presetOf();
-        dialog = openAgentDialog(
-            session({ onApply: apply.onApply, onRequestPreset: preset.onRequestPreset })
-        );
+        dialog = openAgentDialog(session({ onApply: apply.onApply, onRequestPreset: preset.onRequestPreset }));
 
         openPicker();
         typeAgentName('note-taker');
@@ -1886,10 +1895,9 @@ describe('a custom agent in a session (R7)', () => {
         // The picker closes and the new agent is the viewed badge, marked as a draft.
         expect(document.querySelector('.agent-dialog-add-list')).toBeNull();
         expect(tabsOf().map((tab) => tab[0])).toEqual(['instruct', 'research', 'note-taker']);
-        expect(
-            document.querySelector<HTMLElement>('.agent-dialog-tab[data-agent="note-taker"]')
-                ?.dataset.added
-        ).toBe('true');
+        expect(document.querySelector<HTMLElement>('.agent-dialog-tab[data-agent="note-taker"]')?.dataset.added).toBe(
+            'true'
+        );
         expect(byClass('.agent-dialog-config', 'section').dataset.agent).toBe('note-taker');
 
         // T7b (R7): the reader's OWN name is the label. A session-defined member has no library
@@ -1898,23 +1906,19 @@ describe('a custom agent in a session (R7)', () => {
         // tab, the header and the panel all say what was typed. The instruction stays an honest
         // EMPTY box: the server has no default for a name nobody published.
         expect(
-            document.querySelector<HTMLElement>(
-                '.agent-dialog-tab[data-agent="note-taker"] .agent-dialog-agent-name'
-            )?.textContent
+            document.querySelector<HTMLElement>('.agent-dialog-tab[data-agent="note-taker"] .agent-dialog-agent-name')
+                ?.textContent
         ).toBe('note-taker');
         expect(
-            document.querySelector<HTMLElement>('.agent-dialog-tab[data-agent="note-taker"]')?.getAttribute(
-                'aria-label'
-            )
+            document
+                .querySelector<HTMLElement>('.agent-dialog-tab[data-agent="note-taker"]')
+                ?.getAttribute('aria-label')
         ).toBe('Configure note-taker · rank not stated');
         // A member with NO stated rank still shows the rank badge, as a dash rather than a
         // guessed letter: it is the quick path that assigns the first rank now, so hiding
         // it would leave a newly added member with no way to state one. The machine hook
         // stays absent (R3) and the badge's own name states the exact press.
-        const unrankedBadge = byClass(
-            '.agent-dialog-tab[data-agent="note-taker"] .agent-dialog-agent-rank',
-            'button'
-        );
+        const unrankedBadge = byClass('.agent-dialog-tab[data-agent="note-taker"] .agent-dialog-agent-rank', 'button');
         expect(unrankedBadge.textContent).toBe('–');
         expect(unrankedBadge.getAttribute('aria-label')).toBe('Set note-taker to Rank A');
         expect(unrankedBadge.title).toBe('No rank stated. Click to assign Rank A.');
@@ -1929,9 +1933,9 @@ describe('a custom agent in a session (R7)', () => {
         // The membership row names the same agent, so nothing on screen calls it 'Agent'. It is
         // still a DRAFTED addition at this point, which is what the control's sentence says.
         expect(removeButton().title).toBe('Cancel the add, so note-taker never joins this team.');
-        expect(
-            document.querySelector<HTMLElement>('.agent-dialog-field-note')?.textContent
-        ).toBe('note-taker joins the team when you save · nothing is sent yet.');
+        expect(document.querySelector<HTMLElement>('.agent-dialog-field-note')?.textContent).toBe(
+            'note-taker joins the team when you save · nothing is sent yet.'
+        );
 
         // No preset read: `GET /agents/:id` for an unpublished name can only 404.
         expect(preset.calls).toEqual([]);
@@ -1988,9 +1992,18 @@ describe('a custom agent in a session (R7)', () => {
             // The contract is `^[a-z][a-z0-9_-]*$`: no capitals, no spaces, no leading
             // digit, no other punctuation.
             ['Notes', 'Use a lowercase name that starts with a letter and continues with letters, digits, "-" or "_".'],
-            ['note taker', 'Use a lowercase name that starts with a letter and continues with letters, digits, "-" or "_".'],
-            ['9lives', 'Use a lowercase name that starts with a letter and continues with letters, digits, "-" or "_".'],
-            ['notes!', 'Use a lowercase name that starts with a letter and continues with letters, digits, "-" or "_".'],
+            [
+                'note taker',
+                'Use a lowercase name that starts with a letter and continues with letters, digits, "-" or "_".'
+            ],
+            [
+                '9lives',
+                'Use a lowercase name that starts with a letter and continues with letters, digits, "-" or "_".'
+            ],
+            [
+                'notes!',
+                'Use a lowercase name that starts with a letter and continues with letters, digits, "-" or "_".'
+            ],
             // `unknown` matches the pattern but is the reserved id for an unreadable agent.
             ['unknown', '"unknown" is the reserved name for an agent the server cannot identify.'],
             // A member and the entry agent are both collisions, and case does not save you.
@@ -2046,12 +2059,7 @@ describe('a custom agent in a session (R7)', () => {
         typeAgentName('auditor');
         clickCreate();
 
-        expect(tabsOf().map((tab) => tab[0])).toEqual([
-            'instruct',
-            'research',
-            'reviewer',
-            'auditor'
-        ]);
+        expect(tabsOf().map((tab) => tab[0])).toEqual(['instruct', 'research', 'reviewer', 'auditor']);
     });
 
     it('offers no name field where a typed name is not allowed', () => {
@@ -2076,7 +2084,13 @@ describe('an agent a conversation already runs (R6)', () => {
     it('disables the removal with the reason and shows it under the actions', () => {
         const apply = applyOf();
         dialog = openAgentDialog(
-            base({ scope: 'session', allowCustom: true, canSetEntry: false, threadAgents: ['research'], onApply: apply.onApply })
+            base({
+                scope: 'session',
+                allowCustom: true,
+                canSetEntry: false,
+                threadAgents: ['research'],
+                onApply: apply.onApply
+            })
         );
 
         selectAgent('research');
@@ -2119,7 +2133,9 @@ describe('an agent a conversation already runs (R6)', () => {
         );
 
         expect(removeButton().disabled).toBe(true);
-        expect(removeButton().title).toBe('The entry agent is always part of the team: every harness needs an entry point.');
+        expect(removeButton().title).toBe(
+            'The entry agent is always part of the team: every harness needs an entry point.'
+        );
         // The panel states NO removal reason here (the rule lives on the disabled control),
         // and it states no rank line either — the config area carries no field note at all.
         expect(fieldNotes()).toEqual([]);
@@ -2138,9 +2154,7 @@ describe('a fixed entry agent (R5 canSetEntry)', () => {
         selectAgent('research');
 
         expect(entryButton().disabled).toBe(true);
-        expect(entryButton().title).toBe(
-            'The entry agent is fixed for a saved conversation.'
-        );
+        expect(entryButton().title).toBe('The entry agent is fixed for a saved conversation.');
         expect(entryButton().getAttribute('aria-pressed')).toBe('false');
 
         // Even a forced press cannot arm it, so the action keeps its plain label: with
@@ -2160,7 +2174,9 @@ describe('a fixed entry agent (R5 canSetEntry)', () => {
         selectAgent('research');
 
         expect(entryButton().disabled).toBe(false);
-        expect(entryButton().title).toBe('Make Researcher the entry agent when you save, so a new conversation starts with it. No rank changes, and this does not make it the highest-ranked agent.');
+        expect(entryButton().title).toBe(
+            'Make Researcher the entry agent when you save, so a new conversation starts with it. No rank changes, and this does not make it the highest-ranked agent.'
+        );
 
         entryButton().click();
         expect(applyButton().textContent).toBe('Save & set entry');
@@ -2291,9 +2307,7 @@ describe('the preset-turn editor (the underload agent `prefix`)', () => {
             'Move this preset turn one place earlier in the order a new conversation is seeded with.'
         );
         expect(prefixAction('remove', 1).title).toBe('Remove this preset turn when you save.');
-        expect(prefixAction('remove', 2).getAttribute('aria-label')).toBe(
-            'Remove preset turn 3 from Instruct'
-        );
+        expect(prefixAction('remove', 2).getAttribute('aria-label')).toBe('Remove preset turn 3 from Instruct');
 
         // T5c: the three figures are @rightless/icons markup (chevron-up / chevron-down for
         // the directional moves, close cross for the removal — exact `d` hardcoded; a redraw
@@ -2308,9 +2322,7 @@ describe('the preset-turn editor (the underload agent `prefix`)', () => {
         expect(prefixAction('up', 1).querySelector('svg')?.getAttribute('focusable')).toBe('false');
         expect(prefixAction('up', 1).querySelector('path')?.getAttribute('d')).toBe('M6 15l6-6 6 6');
         expect(prefixAction('down', 1).querySelector('path')?.getAttribute('d')).toBe('M6 9l6 6 6-6');
-        expect(prefixAction('remove', 1).querySelector('path')?.getAttribute('d')).toBe(
-            'M6 6l12 12M18 6L6 18'
-        );
+        expect(prefixAction('remove', 1).querySelector('path')?.getAttribute('d')).toBe('M6 6l12 12M18 6L6 18');
     });
 
     it('states the empty history as a fact and still offers the Add control', () => {
@@ -2398,13 +2410,7 @@ describe('the preset-turn editor (the underload agent `prefix`)', () => {
         ]);
         // BYTE compatibility, not just value compatibility: `toEqual` forgives an explicit
         // `prefixes: undefined`, so the key list itself is what proves the old payload.
-        expect(Object.keys(apply.calls[0] ?? {})).toEqual([
-            'agent',
-            'models',
-            'instructions',
-            'add',
-            'remove'
-        ]);
+        expect(Object.keys(apply.calls[0] ?? {})).toEqual(['agent', 'models', 'instructions', 'add', 'remove']);
     });
 
     it('edits a role and a content box as a local draft and sends the whole list', async () => {
@@ -2589,11 +2595,7 @@ describe('the preset-turn editor (the underload agent `prefix`)', () => {
             ]
         });
         // The order the payload carries IS the row order, entry for entry.
-        expect(apply.calls[0]?.prefixes?.instruct?.map((turn) => turn.role)).toEqual([
-            'system',
-            'assistant',
-            'user'
-        ]);
+        expect(apply.calls[0]?.prefixes?.instruct?.map((turn) => turn.role)).toEqual(['system', 'assistant', 'user']);
     });
 
     it('sends no prefix key for an agent the reader never touched', async () => {
