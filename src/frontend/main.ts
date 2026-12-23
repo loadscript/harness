@@ -5436,8 +5436,12 @@ const paintComposerTarget = (): void => {
     composerTarget.dataset.mode = painted.mode;
     // "New thread" is only worth saying when this session HAS threads to distinguish
     // from (or when a reference just turned it into a connected thread). A legacy
-    // session therefore shows no label at all.
-    const showTarget = !(painted.mode === 'new' && (instance?.threads.length ?? 0) === 0);
+    // session therefore shows no label at all. A harness card is different: before its
+    // first session exists there is no roster, but the resolved model is still useful,
+    // so keep the label visible whenever this browser can name that model.
+    const showTarget =
+        (instance !== undefined && instance.sessionId === undefined && plan.model.length > 0) ||
+        !(painted.mode === 'new' && (instance?.threads.length ?? 0) === 0);
     composerTarget.hidden = !showTarget;
 
     // R14 (T7): the routing line is the frame's notched label. These two writes keep

@@ -468,6 +468,19 @@ afterEach(async () => {
 
 // --- 1 + 2: the desktop cycle -----------------------------------------------------
 
+it('shows the resolved model on the composer before a session exists', async () => {
+    stubMedia({ fine: true });
+    stubServer();
+
+    await boot();
+
+    const label = byClass('.composer-target', 'p');
+    expect(label.hidden).toBe(false);
+    expect(label.textContent).toBe('New thread (m1)');
+    expect(byClass('.composer-field', 'div').dataset.target).toBe('true');
+    expect(field().getAttribute('aria-describedby')).toBe('composer-target');
+});
+
 it('walks the team in roster order on Tab and Shift+Tab, repainting chip and label, at zero requests', async () => {
     stubMedia({ fine: true });
     const server = stubServer();
