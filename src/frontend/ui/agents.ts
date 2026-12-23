@@ -446,9 +446,11 @@ export type AgentDefaultModelSelect = {
 };
 
 export const createDefaultModelSelect = (options: AgentDefaultModelSelect): HTMLSelectElement => {
-    // `field-input` is the shared frame (background, border, mono text) every other select in
-    // the app carries: `field-select` alone only sets the cursor, and an unframed native
-    // select paints its own light box inside this dark sheet.
+    // `field-input` is the shared frame (background, border, mono text) the app's fields and
+    // selects carry, the dialog's prefix-role select among them: `field-select` alone only
+    // sets the cursor, and an unframed native select paints its own light box inside this dark
+    // sheet. (The per-agent chip select is the deliberate exception — `.agent-model-select`
+    // paints its own compact frame in styles.css.)
     const select = el('select', 'agent-dialog-default-model-select field-input field-select');
     select.setAttribute('aria-label', 'Default model');
 
