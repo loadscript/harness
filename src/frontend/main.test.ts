@@ -24,6 +24,7 @@ import type {
     HarnessDescriptor,
     SessionSnapshot,
     SessionStreamItem,
+    SessionThread,
     SessionTurn,
     ToolDescriptor
 } from '../server/protocol';
@@ -191,7 +192,8 @@ type Call = { url: string; method: string | undefined; body: unknown };
 //     which made `rowReadsFor` structurally unable to match anything — the same placement rule
 //     `selectionStub` and `enterStub` follow.
 const stubFetch = (
-    handler: (url: string, method: string | undefined, body: unknown) => Response | undefined
+    handler: (url: string, method: string | undefined, body: unknown) => Response | undefined,
+    snapshot?: () => SessionSnapshot | undefined
 ): Call[] => {
     const calls: Call[] = [];
 
@@ -205,7 +207,7 @@ const stubFetch = (
         if (response === undefined) throw new Error(`unexpected request: ${method ?? 'GET'} ${url}`);
 
         return response;
-    }, { root: '/api' });
+    }, { root: '/api', ...(snapshot === undefined ? {} : { snapshot }) });
 
     vi.stubGlobal(
         'fetch',
@@ -4240,6 +4242,1212 @@ it('polls a session that is still running after reload until it is terminal', as
     // No further refresh once the answer is terminal: the poll stops by itself.
     await vi.advanceTimersByTimeAsync(3_000);
     expect(metaReadsFor('r1')).toHaveLength(settledReads);
+});
+
+it('uses bounded polling when an open socket refuses the session subscription, then resumes on submit', async () => {
+    vi.useFakeTimers();
+
+    const runningTurn: SessionTurn = {
+        id: 'r1',
+        index: 0,
+        prompt: 'long task',
+        status: 'running',
+        startedAt: T,
+        updatedAt: T + 500,
+        events: [
+            { type: 'start', agent: 'instruct', model: 'm1' },
+            { type: 'text', agent: 'instruct', delta: 'half' }
+        ]
+    };
+    const finishedTurn: SessionTurn = {
+        ...runningTurn,
+        status: 'done',
+        updatedAt: T + 2_500,
+        events: [...runningTurn.events, { type: 'text', agent: 'instruct', delta: ' and done' }]
+    };
+    const running = snapshot({
+        id: 'r1',
+        status: 'running',
+        updatedAt: T + 500,
+        harnessDefinition: descriptor(),
+        turns: [runningTurn]
+    });
+    const finished = snapshot({
+        id: 'r1',
+        status: 'idle',
+        updatedAt: T + 2_500,
+        harnessDefinition: descriptor(),
+        turns: [finishedTurn]
+    });
+
+    const nextTurn: SessionTurn = {
+        id: 'r2',
+        index: 1,
+        prompt: 'follow up',
+        status: 'running',
+        startedAt: T + 3_000,
+        updatedAt: T + 3_100,
+        events: [
+            { type: 'start', agent: 'instruct', model: 'm1' },
+            { type: 'text', agent: 'instruct', delta: 'next' }
+        ]
+    };
+    const nextFinishedTurn: SessionTurn = {
+        ...nextTurn,
+        status: 'done',
+        updatedAt: T + 3_600,
+        events: [...nextTurn.events, { type: 'text', agent: 'instruct', delta: ' done' }]
+    };
+    const nextRunning = snapshot({
+        id: 'r1',
+        status: 'running',
+        updatedAt: T + 3_100,
+        harnessDefinition: descriptor(),
+        turns: [finishedTurn, nextTurn]
+    });
+    const nextFinished = snapshot({
+        id: 'r1',
+        status: 'idle',
+        updatedAt: T + 3_600,
+        harnessDefinition: descriptor(),
+        turns: [finishedTurn, nextFinishedTurn]
+    });
+
+    let host = running;
+    localStorage.setItem(SESSION_KEY, 'r1');
+
+    // The socket stays OPEN while its session subscription is refused. That distinction
+    // routes observation termination through resyncSession instead of the offline poll branch.
+    const live = await liveStream('r1', () => host);
+
+    stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap({ sessions: [running] }));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions/r1' && method === undefined) return json({ session: host });
+        if (url === '/api/sessions/r1/tasks' && method === 'POST') {
+            return json({ session: nextRunning, turn: nextTurn }, 202);
+        }
+        if (url === '/api/sessions/r1/actions' && method === undefined) {
+            return json({ session_id: 'r1', revision: 12, actions: [] });
+        }
+        if (url.endsWith('/messages')) return json({ error: { message: 'Unknown API route.' } }, 404);
+
+        return undefined;
+    });
+
+    await import('./main');
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const sessionSubscriptions = (): Record<string, unknown>[] =>
+        live.sent.filter(
+            (frame) => frame.type === 'subscribe' && frame.scope === 'session' && frame.session_id === 'r1'
+        );
+
+    expect(tileStates()).toEqual(['streaming']);
+    expect(live.status()).toBe('open');
+    expect(sessionSubscriptions()).toHaveLength(1);
+    expect(metaReadsFor('r1')).toHaveLength(1);
+
+    const subscriptionId = sessionSubscriptions()[0]!.subscription_id;
+
+    // Invalidate the boot document so the observer-end resync performs its own GET and
+    // observes the still-running server record rather than a memoized answer.
+    bumpFixtureEpoch();
+    const socket = live.socket() as unknown as { onmessage: (event: { data: string }) => void };
+    socket.onmessage({
+        data: JSON.stringify({
+            type: 'error',
+            code: 'unknown_resource',
+            message: 'No such session',
+            subscription_id: subscriptionId,
+            retryable: false
+        })
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The refused registration is released, but the socket and the running work remain.
+    // resyncSession reads once and must now enter bounded polling instead of re-dialling.
+    expect(live.status()).toBe('open');
+    expect(metaReadsFor('r1')).toHaveLength(2);
+    expect(tileStates()).toEqual(['streaming']);
+    expect(sessionSubscriptions()).toHaveLength(1);
+
+    // First bounded-poll tick: a fresh running document keeps the fallback alive without
+    // opening another subscription.
+    bumpFixtureEpoch();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(metaReadsFor('r1')).toHaveLength(3);
+    expect(tileStates()).toEqual(['streaming']);
+    expect(sessionSubscriptions()).toHaveLength(1);
+
+    // Second tick: the terminal document is applied and pollSession stops by itself.
+    host = finished;
+    bumpFixtureEpoch();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(tileStates()).toEqual(['done']);
+    expect(document.querySelector('.agent-text')?.innerHTML).toBe('<p>half and done</p>\n');
+    expect(metaReadsFor('r1')).toHaveLength(4);
+    expect(sessionSubscriptions()).toHaveLength(1);
+
+    // Terminal quiescence: no session, window, display, action or transcript GET and no
+    // resubscription may follow the settled document.
+    const quietReads = [...canonicalReads];
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(canonicalReads).toEqual(quietReads);
+    expect(sessionSubscriptions()).toHaveLength(1);
+    expect(live.status()).toBe('open');
+
+    // A later submission is new work: the existing open socket accepts another session
+    // subscription, and its frames continue to drive the transcript.
+    host = nextRunning;
+    byClass('.composer-input', 'textarea').value = 'follow up';
+    byClass('.composer', 'form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(tileStates()).toEqual(['done', 'streaming']);
+    expect(sessionSubscriptions()).toHaveLength(2);
+
+    host = nextFinished;
+    live.push([{ type: 'turn', turn: nextFinishedTurn }, { type: 'snapshot', session: nextFinished }]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(tileStates()).toEqual(['done', 'done']);
+    expect(document.querySelectorAll('.tile')[1]?.querySelector('.agent-text')?.innerHTML).toBe(
+        '<p>next done</p>\n'
+    );
+
+    // Session-level pending must survive even with every row settled. A genuine positive
+    // queue keeps Stop lit. The server omits queue_depth when the queue is empty, so the
+    // following running and idle patches deliberately omit it as well.
+    live.push({
+        kind: 'session.updated',
+        session: { id: 'r1', revision: 9, status: 'idle', queue_depth: 1 }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(byClass('.composer-action', 'button').dataset.action).toBe('stop');
+
+    // An action-list patch has `actions` defined but omits queue_depth. It must not
+    // clear the genuine positive queue; only a session-state omitted-empty patch clears it.
+    live.push({ kind: 'action.opened', action: { id: 'a1' } });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(byClass('.composer-action', 'button').dataset.action).toBe('stop');
+
+    live.push({
+        kind: 'session.updated',
+        session: { id: 'r1', revision: 10, status: 'running' }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(byClass('.composer-action', 'button').dataset.action).toBe('stop');
+
+    live.push({
+        kind: 'session.updated',
+        session: { id: 'r1', revision: 11, status: 'idle' }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(byClass('.composer-action', 'button').dataset.action).toBe('none');
+    expect(byClass('.composer-action', 'button').hidden).toBe(true);
+});
+
+it('keeps a revision-2 active queue alive through a stale revision-1 idle patch', async () => {
+    vi.useFakeTimers();
+
+    // Every retained row is settled, so only the session's positive queue can keep
+    // this conversation pending. That makes a stale idle patch observable through
+    // Stop and through whether observer settlement starts a resync.
+    const doneTurn: SessionTurn = {
+        id: 'r1',
+        index: 0,
+        prompt: 'done',
+        status: 'done',
+        startedAt: T,
+        updatedAt: T + 100,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const initial = snapshot({
+        id: 'r1',
+        status: 'running',
+        queueDepth: 1,
+        revision: 1,
+        updatedAt: T + 100,
+        harnessDefinition: descriptor(),
+        turns: [doneTurn]
+    });
+    const active = snapshot({ ...initial, revision: 2, updatedAt: T + 200 });
+    const patchedActive = snapshot({ ...active, revision: 3, updatedAt: T + 300 });
+    let host = initial;
+    localStorage.setItem(SESSION_KEY, 'r1');
+    const live = await liveStream('r1', () => host);
+
+    stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap({ sessions: [host] }));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions' && method === undefined) return json({ sessions: [host] });
+        if (url === '/api/sessions/r1' && method === undefined) return json({ session: host });
+        if (url === '/api/sessions/r1/actions' && method === undefined) {
+            return json({ session_id: 'r1', revision: 2, actions: [] });
+        }
+        if (url.endsWith('/messages')) return json({ error: { message: 'Unknown API route.' } }, 404);
+        return undefined;
+    });
+
+    await import('./main');
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const sessionSubscriptions = (): Record<string, unknown>[] =>
+        live.sent.filter(
+            (frame) => frame.type === 'subscribe' && frame.scope === 'session' && frame.session_id === 'r1'
+        );
+    const action = (): HTMLButtonElement => byClass('.composer-action', 'button');
+    expect(sessionSubscriptions()).toHaveLength(1);
+    expect(tileStates()).toEqual(['done']);
+    expect(action().dataset.action).toBe('stop');
+
+    // Accept the reviewer's revision-2 active document first. Its settled rows and
+    // positive queue keep Stop lit without any running row.
+    host = active;
+    bumpFixtureEpoch();
+    live.push({ type: 'snapshot', session: active });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(action().dataset.action).toBe('stop');
+
+    // The real omitted-empty shape: revision 1 is older than the accepted revision
+    // 2 document. It must not change idle status or clear the positive queue.
+    live.push({ kind: 'session.updated', session: { id: 'r1', revision: 1, status: 'idle' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(action().dataset.action).toBe('stop');
+    expect(action().hidden).toBe(false);
+
+    // A newer active PATCH must advance the same watermark even though
+    // applySessionPatch only merges visible header fields. A stale revision-2 idle
+    // patch is then rejected as well.
+    live.push({
+        kind: 'session.updated',
+        session: { id: 'r1', revision: 3, status: 'running', queue_depth: 1 }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(action().dataset.action).toBe('stop');
+    live.push({ kind: 'session.updated', session: { id: 'r1', revision: 2, status: 'idle' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(action().dataset.action).toBe('stop');
+    expect(action().hidden).toBe(false);
+
+    // Settlement of the still-active observer must still resync and enter bounded
+    // polling. With either stale patch wrongly applied, pending would be false and
+    // this continuation would return without either request.
+    host = patchedActive;
+    bumpFixtureEpoch();
+    const readsBefore = metaReadsFor('r1').length;
+    const subscription = live.subscriptions.find(
+        (entry) => entry.scope === 'session' && entry.session_id === 'r1'
+    )!;
+    const socket = live.socket() as unknown as { onmessage: (event: { data: string }) => void };
+    socket.onmessage({
+        data: JSON.stringify({
+            type: 'error',
+            code: 'unknown_resource',
+            message: 'No such session',
+            subscription_id: subscription.subscription_id,
+            retryable: false
+        })
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(metaReadsFor('r1')).toHaveLength(readsBefore + 1);
+    expect(action().dataset.action).toBe('stop');
+
+    const pollingReads = metaReadsFor('r1').length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(metaReadsFor('r1')).toHaveLength(pollingReads + 1);
+});
+
+it('does not resurrect terminal pending state from stale active session patches', async () => {
+    vi.useFakeTimers();
+
+    const doneTurn: SessionTurn = {
+        id: 'r1',
+        index: 0,
+        prompt: 'done',
+        status: 'done',
+        startedAt: T,
+        updatedAt: T + 300,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const activeTurn = { ...doneTurn, updatedAt: T + 100 };
+    const initial = snapshot({
+        id: 'r1',
+        status: 'running',
+        queueDepth: 1,
+        revision: 2,
+        updatedAt: T + 100,
+        harnessDefinition: descriptor(),
+        turns: [activeTurn]
+    });
+    const terminal = snapshot({
+        id: 'r1',
+        status: 'idle',
+        revision: 3,
+        updatedAt: T + 300,
+        harnessDefinition: descriptor(),
+        turns: [doneTurn]
+    });
+    let host = initial;
+    localStorage.setItem(SESSION_KEY, 'r1');
+    const live = await liveStream('r1', () => host);
+
+    stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap({ sessions: [host] }));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions' && method === undefined) return json({ sessions: [host] });
+        if (url === '/api/sessions/r1' && method === undefined) return json({ session: host });
+        if (url === '/api/sessions/r1/actions' && method === undefined) {
+            return json({ session_id: 'r1', revision: 3, actions: [] });
+        }
+        if (url.endsWith('/messages')) return json({ error: { message: 'Unknown API route.' } }, 404);
+        return undefined;
+    });
+
+    await import('./main');
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const sessionSubscriptions = (): Record<string, unknown>[] =>
+        live.sent.filter(
+            (frame) => frame.type === 'subscribe' && frame.scope === 'session' && frame.session_id === 'r1'
+        );
+    const action = (): HTMLButtonElement => byClass('.composer-action', 'button');
+    expect(sessionSubscriptions()).toHaveLength(1);
+    expect(tileStates()).toEqual(['done']);
+    expect(action().dataset.action).toBe('stop');
+
+    // Accept a newer terminal document through the real snapshot path. Its rows
+    // are settled and its omitted queue is empty, so the session is quiescent.
+    host = terminal;
+    bumpFixtureEpoch();
+    live.push({ type: 'snapshot', session: terminal });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(action().dataset.action).toBe('none');
+    expect(action().hidden).toBe(true);
+
+    // Both stale shapes are older than the accepted terminal revision 3. A running
+    // status and a positive queue must not independently revive pending state.
+    live.push({ kind: 'session.updated', session: { id: 'r1', revision: 2, status: 'running' } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(action().dataset.action).toBe('none');
+    expect(action().hidden).toBe(true);
+    live.push({
+        kind: 'session.updated',
+        session: { id: 'r1', revision: 2, status: 'idle', queue_depth: 1 }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(action().dataset.action).toBe('none');
+    expect(action().hidden).toBe(true);
+
+    // Settling the observer must remain quiescent: no resync GET, no polling tick,
+    // and no replacement subscription may be activated by the stale patches.
+    const readsBefore = metaReadsFor('r1').length;
+    const subscriptionsBefore = sessionSubscriptions().length;
+    const subscription = live.subscriptions.find(
+        (entry) => entry.scope === 'session' && entry.session_id === 'r1'
+    )!;
+    const socket = live.socket() as unknown as { onmessage: (event: { data: string }) => void };
+    socket.onmessage({
+        data: JSON.stringify({
+            type: 'error',
+            code: 'unknown_resource',
+            message: 'No such session',
+            subscription_id: subscription.subscription_id,
+            retryable: false
+        })
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(metaReadsFor('r1')).toHaveLength(readsBefore);
+    expect(sessionSubscriptions()).toHaveLength(subscriptionsBefore);
+
+    const quietReads = [...canonicalReads];
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(canonicalReads).toEqual(quietReads);
+    expect(sessionSubscriptions()).toHaveLength(subscriptionsBefore);
+});
+
+// Drive a same-session re-open whose GET is held while a newer model PATCH moves
+// the document watermark. The held GET is then released with an older document;
+// applyView must reject it without changing the accepted pending state.
+const staleOpenScenario = async (
+    initial: 'running' | 'terminal'
+): Promise<{ subscriptions: number; states: (string | null | undefined)[]; action: string | undefined; hidden: boolean }> => {
+    const runningTurn: SessionTurn = {
+        id: 't1',
+        index: 0,
+        prompt: 'go',
+        status: 'running',
+        startedAt: T,
+        updatedAt: T + 100,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const doneTurn: SessionTurn = {
+        ...runningTurn,
+        status: 'done',
+        updatedAt: T + 200,
+        events: [...runningTurn.events, { type: 'text', agent: 'instruct', delta: 'done' }]
+    };
+    const initialDocument = snapshot({
+        id: 's1',
+        // The terminal scenario starts with a positive session queue even though its
+        // only row is already settled. The following omitted-empty idle patch must
+        // clear that depth before the stale running open arrives.
+        status: 'running',
+        updatedAt: T + 100,
+        harnessDefinition: descriptor(),
+        agentModels: { instruct: 'm1' },
+        ...(initial === 'terminal' ? { queueDepth: 1 } : {}),
+        turns: [initial === 'running' ? runningTurn : doneTurn]
+    });
+    const staleDocument = snapshot({
+        id: 's1',
+        status: initial === 'running' ? 'idle' : 'running',
+        updatedAt: T + 200,
+        harnessDefinition: descriptor(),
+        agentModels: { instruct: 'm1' },
+        turns: [initial === 'running' ? doneTurn : { ...runningTurn, updatedAt: T + 200 }]
+    });
+    const patchDocument = snapshot({
+        id: 's1',
+        status: initial === 'running' ? 'running' : 'idle',
+        updatedAt: T + 300,
+        harnessDefinition: descriptor(),
+        model: 'm2',
+        agentModels: { instruct: 'm2' },
+        turns: [initial === 'running' ? runningTurn : doneTurn]
+    });
+
+    let host = initialDocument;
+    localStorage.setItem(SESSION_KEY, 's1');
+    const live = await liveStream('s1', () => host);
+
+    let holdOpen = false;
+    let markOpenStarted!: () => void;
+    const openStarted = new Promise<void>((resolve) => {
+        markOpenStarted = resolve;
+    });
+    let releaseOpen!: () => void;
+    const openAnswer = new Promise<Response>((resolve) => {
+        releaseOpen = () => resolve(json({ session: staleDocument }));
+    });
+    const patches: unknown[] = [];
+
+    stubFetch((url, method, body) => {
+        if (url === '/api') return json(bootstrap({ sessions: [initialDocument] }));
+        if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+        if (url === '/api/sessions' && method === undefined) return json({ sessions: [host] });
+        if (url === '/api/sessions/s1' && method === undefined) {
+            if (holdOpen) {
+                holdOpen = false;
+                markOpenStarted();
+                // The adapter composes the canonical view from this raw response.
+                return openAnswer as unknown as Response;
+            }
+            return json({ session: host });
+        }
+        if (url === '/api/sessions/s1' && method === 'PATCH') {
+            patches.push(body);
+            return json({ session: patchDocument });
+        }
+        if (url.endsWith('/messages')) return json({ error: { message: 'Unknown API route.' } }, 404);
+        return undefined;
+    });
+
+    await import('./main');
+    await flush();
+    await flush();
+
+    const sessionSubscriptions = (): Record<string, unknown>[] =>
+        live.sent.filter(
+            (frame) => frame.type === 'subscribe' && frame.scope === 'session' && frame.session_id === 's1'
+        );
+    expect(sessionSubscriptions()).toHaveLength(1);
+    await subscribed(live, 'session', 's1');
+    if (initial === 'terminal') {
+        // Real omitted-empty representation: the idle patch clears the previous
+        // positive depth only when the consumer handles omission as zero.
+        live.push({ kind: 'session.updated', session: { id: 's1', revision: 2, status: 'idle' } });
+        await flush();
+        await flush();
+    }
+
+    // Re-open the already accepted session. The raw answer is older than the PATCH
+    // that will arrive while this GET is held.
+    host = staleDocument;
+    bumpFixtureEpoch();
+    holdOpen = true;
+    dashboard();
+    byClass('.session-pill-select', 'button').click();
+    await openStarted;
+
+    openAgents();
+    const select = viewedModelSelect();
+    select.value = 'm2';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    applyAction().click();
+    await flush();
+    await flush();
+    expect(patches).toEqual([{ agent_models: { instruct: 'm2' } }]);
+
+    releaseOpen();
+    await flush();
+    await flush();
+
+    const action = byClass('.composer-action', 'button');
+    return {
+        subscriptions: sessionSubscriptions().length,
+        states: tileStates(),
+        action: action.dataset.action,
+        hidden: action.hidden
+    };
+};
+
+it('keeps watching accepted running work when a stale terminal open is rejected', async () => {
+    expect(await staleOpenScenario('running')).toEqual({
+        subscriptions: 2,
+        states: ['streaming'],
+        action: 'stop',
+        hidden: false
+    });
+});
+
+it('does not rewatch terminal work when a stale running open is rejected', async () => {
+    expect(await staleOpenScenario('terminal')).toEqual({
+        subscriptions: 1,
+        states: ['done'],
+        action: 'none',
+        hidden: true
+    });
+});
+
+// Boot a running A conversation and hold the next canonical A metadata read as a
+// rejected resync. The socket remains open, so this is the resyncSession path rather
+// than the no-transport polling path.
+const heldResyncSetup = async (withSecond = false) => {
+    const turnA: SessionTurn = {
+        id: 'a1',
+        index: 0,
+        prompt: 'A task',
+        status: 'running',
+        startedAt: T,
+        updatedAt: T + 100,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const doneA: SessionTurn = {
+        ...turnA,
+        status: 'done',
+        updatedAt: T + 200,
+        events: [...turnA.events, { type: 'text', agent: 'instruct', delta: 'A done' }]
+    };
+    const turnB: SessionTurn = {
+        id: 'b1',
+        index: 0,
+        prompt: 'B task',
+        status: 'running',
+        startedAt: T - 10,
+        updatedAt: T + 90,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const initialA = snapshot({
+        id: 's1',
+        status: 'running',
+        updatedAt: T + 100,
+        harnessDefinition: descriptor(),
+        turns: [turnA]
+    });
+    const initialB = snapshot({
+        id: 's2',
+        status: 'running',
+        updatedAt: T + 90,
+        harnessDefinition: descriptor(),
+        turns: [turnB]
+    });
+    const nextTurn: SessionTurn = {
+        id: 'a2',
+        index: 1,
+        prompt: 'next A task',
+        status: 'running',
+        startedAt: T + 200,
+        updatedAt: T + 210,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const nextDoneTurn: SessionTurn = {
+        ...nextTurn,
+        status: 'done',
+        updatedAt: T + 300,
+        events: [...nextTurn.events, { type: 'text', agent: 'instruct', delta: 'next done' }]
+    };
+    const nextRunningA = snapshot({
+        id: 's1',
+        status: 'running',
+        updatedAt: T + 210,
+        harnessDefinition: descriptor(),
+        turns: [doneA, nextTurn]
+    });
+    const nextFinishedA = snapshot({
+        id: 's1',
+        status: 'idle',
+        updatedAt: T + 300,
+        harnessDefinition: descriptor(),
+        turns: [doneA, nextDoneTurn]
+    });
+    const terminalInitialA = snapshot({
+        id: 's1',
+        status: 'idle',
+        updatedAt: T + 300,
+        harnessDefinition: descriptor(),
+        turns: [doneA]
+    });
+
+    let hostA = initialA;
+    let hostB = initialB;
+    localStorage.setItem(SESSION_KEY, 's1');
+    const live = await liveStream('s1', () => hostA);
+
+    stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap({ sessions: withSecond ? [initialA, initialB] : [initialA] }));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions' && method === undefined)
+            return json({ sessions: withSecond ? [hostA, hostB] : [hostA] });
+        if (url === '/api/sessions/s1' && method === undefined) return json({ session: hostA });
+        if (url === '/api/sessions/s2' && method === undefined) return json({ session: hostB });
+        if (url === '/api/sessions/s1/tasks' && method === 'POST') {
+            return json({ session: nextRunningA, turn: nextTurn }, 202);
+        }
+        if (url.endsWith('/messages')) return json({ error: { message: 'Unknown API route.' } }, 404);
+        return undefined;
+    });
+
+    let holdResync = false;
+    let markResyncStarted!: () => void;
+    const resyncStarted = new Promise<void>((resolve) => {
+        markResyncStarted = resolve;
+    });
+    let rejectResync!: (error: Error) => void;
+    const resyncAnswer = new Promise<Response>((_resolve, reject) => {
+        rejectResync = reject;
+    });
+    const adapterFetch = globalThis.fetch;
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            if (
+                holdResync &&
+                init?.method === undefined &&
+                url.split('?')[0] === '/v1/harness/sessions/s1'
+            ) {
+                holdResync = false;
+                canonicalReads.push(url);
+                markResyncStarted();
+                return resyncAnswer;
+            }
+            return adapterFetch(input, init);
+        })
+    );
+
+    await import('./main');
+    await flush();
+    await flush();
+    await subscribed(live, 'session', 's1');
+
+    const sessionSubscriptions = (): Record<string, unknown>[] =>
+        live.sent.filter(
+            (frame) => frame.type === 'subscribe' && frame.scope === 'session' && frame.session_id === 's1'
+        );
+
+    return {
+        live,
+        sessionSubscriptions,
+        nextRunningA,
+        nextFinishedA,
+        nextTurn,
+        nextDoneTurn,
+        terminalInitialA,
+        setA: (document: SessionSnapshot): void => {
+            hostA = document;
+        },
+        setB: (document: SessionSnapshot): void => {
+            hostB = document;
+        },
+        holdResync: (): void => {
+            holdResync = true;
+        },
+        resyncStarted,
+        rejectResync: (): void => rejectResync(new Error('resync failed')),
+        refuse: (): void => {
+            const subscription = [...live.subscriptions]
+                .reverse()
+                .find((entry) => entry.scope === 'session' && entry.session_id === 's1');
+            const socket = live.socket() as unknown as { onmessage: (event: { data: string }) => void };
+            socket.onmessage({
+                data: JSON.stringify({
+                    type: 'error',
+                    code: 'unknown_resource',
+                    message: 'No such session',
+                    subscription_id: subscription?.subscription_id,
+                    retryable: false
+                })
+            });
+        }
+    };
+};
+
+it('ignores a late resync rejection after navigation to another watched session', async () => {
+    const context = await heldResyncSetup(true);
+    context.holdResync();
+    context.refuse();
+    await context.resyncStarted;
+
+    dashboard();
+    dashboard()
+        .querySelector<HTMLButtonElement>('.session-pill-select[data-session-id="s2"]')!
+        .click();
+    await subscribed(context.live, 'session', 's2');
+    await flush();
+
+    const second = context.live.subscriptions.find((entry) => entry.scope === 'session' && entry.session_id === 's2')!;
+    context.rejectResync();
+    await flush();
+    await flush();
+
+    expect(
+        context.live.sent.filter(
+            (frame) => frame.type === 'unsubscribe' && frame.subscription_id === second.subscription_id
+        )
+    ).toEqual([]);
+    expect(tileStates()).toEqual(['streaming']);
+});
+
+it('does not let an old resync rejection abort a replacement watch', async () => {
+    const context = await heldResyncSetup();
+    context.holdResync();
+    context.refuse();
+    await context.resyncStarted;
+
+    context.setA(context.nextRunningA);
+    bumpFixtureEpoch();
+    byClass('.composer-input', 'textarea').value = 'next A task';
+    byClass('.composer', 'form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    await flush();
+    await flush();
+
+    for (let attempt = 0; attempt < 20 && context.sessionSubscriptions().length < 2; attempt += 1) await flush();
+    expect(context.sessionSubscriptions()).toHaveLength(2);
+    const replacement = context.sessionSubscriptions()[1]!;
+
+    context.rejectResync();
+    await flush();
+    await flush();
+    expect(
+        context.live.sent.filter(
+            (frame) => frame.type === 'unsubscribe' && frame.subscription_id === replacement.subscription_id
+        )
+    ).toEqual([]);
+
+    context.setA(context.nextFinishedA);
+    context.live.push([
+        { type: 'turn', turn: context.nextDoneTurn },
+        { type: 'snapshot', session: context.nextFinishedA }
+    ]);
+    await flush();
+    await flush();
+    expect(tileStates()).toEqual(['done', 'done']);
+});
+
+it('does not restart polling when an old resync rejects after a newer terminal open', async () => {
+    const context = await heldResyncSetup();
+    context.holdResync();
+    context.refuse();
+    await context.resyncStarted;
+
+    context.setA(context.terminalInitialA);
+    bumpFixtureEpoch();
+    dashboard();
+    byClass('.session-pill-select', 'button').click();
+    await flush();
+    await flush();
+
+    const reads = metaReadsFor('s1').length;
+    const subscriptions = context.sessionSubscriptions().length;
+    context.rejectResync();
+    await flush();
+    await flush();
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+
+    expect(metaReadsFor('s1')).toHaveLength(reads);
+    expect(context.sessionSubscriptions()).toHaveLength(subscriptions);
+});
+
+it('background session creation does not invalidate the current watch', async () => {
+    const runningTurn: SessionTurn = {
+        id: 'b1',
+        index: 0,
+        prompt: 'B task',
+        status: 'running',
+        startedAt: T,
+        updatedAt: T + 100,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const doneTurn: SessionTurn = {
+        ...runningTurn,
+        status: 'done',
+        updatedAt: T + 300,
+        events: [...runningTurn.events, { type: 'text', agent: 'instruct', delta: 'B done' }]
+    };
+    const nextTurn: SessionTurn = {
+        id: 'b2',
+        index: 1,
+        prompt: 'next B task',
+        status: 'running',
+        startedAt: T + 400,
+        updatedAt: T + 410,
+        events: [{ type: 'start', agent: 'instruct', model: 'm1' }]
+    };
+    const bootDoneTurn: SessionTurn = { ...doneTurn, updatedAt: T + 50 };
+    const bootB = snapshot({
+        id: 's2',
+        status: 'idle',
+        updatedAt: T + 50,
+        harnessDefinition: descriptor(),
+        turns: [bootDoneTurn]
+    });
+    const initialB = snapshot({
+        id: 's2',
+        status: 'running',
+        updatedAt: T + 100,
+        harnessDefinition: descriptor(),
+        turns: [runningTurn]
+    });
+    const nextB = snapshot({
+        id: 's2',
+        status: 'running',
+        updatedAt: T + 410,
+        harnessDefinition: descriptor(),
+        turns: [doneTurn, nextTurn]
+    });
+    const createdA = snapshot({
+        id: 'a-new',
+        harness: 'workspace',
+        status: 'idle',
+        updatedAt: T + 400,
+        harnessDefinition: workspaceHarness(),
+        turns: []
+    });
+
+    let hostB = bootB;
+    let records: SessionSnapshot[] = [bootB];
+    localStorage.setItem(SESSION_KEY, 's2');
+    const live = await liveStream('s2', () => hostB);
+
+    let holdCreate = true;
+    let markCreateStarted!: () => void;
+    const createStarted = new Promise<void>((resolve) => {
+        markCreateStarted = resolve;
+    });
+    let releaseCreate!: () => void;
+    const createAnswer = new Promise<Response>((resolve) => {
+        releaseCreate = () => {
+            records = [...records, createdA];
+            resolve(json({ session: createdA }, 201));
+        };
+    });
+
+    stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap({ presets: [workspaceHarness(), descriptor()], sessions: records }));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions' && method === undefined) return json({ sessions: records });
+        if (url === '/api/sessions' && method === 'POST') {
+            if (holdCreate) {
+                holdCreate = false;
+                markCreateStarted();
+                return createAnswer as unknown as Response;
+            }
+            return json({ session: createdA }, 201);
+        }
+        if (url === '/api/sessions/s2' && method === undefined) return json({ session: hostB });
+        if (url === '/api/sessions/s2/tasks' && method === 'POST') {
+            return json({ session: nextB, turn: nextTurn }, 202);
+        }
+        if (url.endsWith('/messages')) return json({ error: { message: 'Unknown API route.' } }, 404);
+        return undefined;
+    });
+
+    await import('./main');
+    await flush();
+    await flush();
+
+    // Start A's eager create in the workspace card, then leave that card for B.
+    byClass('.harness-item[data-harness="workspace"]', 'button').click();
+    await flush();
+    await flush();
+    byClass('.harness-title-row .new-session', 'button').click();
+    await createStarted;
+
+    // Publish B's row before entering its harness so the normal automatic open
+    // starts exactly one running B observer while A's create remains in flight.
+    hostB = initialB;
+    records = [initialB];
+    bumpFixtureEpoch();
+    byClass('.harness-item[data-harness="instruct"]', 'button').click();
+    await flush();
+    await flush();
+    dashboard();
+    dashboard()
+        .querySelector<HTMLButtonElement>('.session-pill-select[data-session-id="s2"]')!
+        .click();
+    await subscribed(live, 'session', 's2');
+    await flush();
+
+    const sessionSubscriptions = (): Record<string, unknown>[] =>
+        live.sent.filter(
+            (frame) => frame.type === 'subscribe' && frame.scope === 'session' && frame.session_id === 's2'
+        );
+    expect(sessionSubscriptions()).toHaveLength(1);
+    expect(tileStates()).toEqual(['streaming']);
+
+    // A's background create completes through ensureSession -> releaseSessionState(A).
+    // It must not re-point the remembered session or invalidate B's observer generation.
+    releaseCreate();
+    await flush();
+    await flush();
+    expect(localStorage.getItem(SESSION_KEY)).toBe('s2');
+    expect(tileStates()).toEqual(['streaming']);
+
+    // Settle B's open subscription after A's release. B must still resync rather than
+    // returning early on a generation invalidated by the unrelated A instance.
+    const readsBefore = metaReadsFor('s2').length;
+    const subscription = live.subscriptions.find((entry) => entry.scope === 'session' && entry.session_id === 's2')!;
+    const socket = live.socket() as unknown as { onmessage: (event: { data: string }) => void };
+    socket.onmessage({
+        data: JSON.stringify({
+            type: 'error',
+            code: 'unknown_resource',
+            message: 'No such session',
+            subscription_id: subscription.subscription_id,
+            retryable: false
+        })
+    });
+    await flush();
+    await flush();
+    expect(metaReadsFor('s2')).toHaveLength(readsBefore + 1);
+
+    // The ended B subscription is reopened by a subsequent B submission. The old
+    // same-watch early return would otherwise strand it forever.
+    hostB = nextB;
+    bumpFixtureEpoch();
+    byClass('.composer-input', 'textarea').value = 'next B task';
+    byClass('.composer', 'form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    await flush();
+    await flush();
+    expect(sessionSubscriptions()).toHaveLength(2);
+});
+
+// Hold one offline fallback GET while a newer accepted state moves the watermark.
+// `terminal-stale` leaves running work accepted; `running-stale` first applies a
+// newer terminal document through the real per-thread Stop reconciliation.
+const heldPollScenario = async (
+    mode: 'terminal-stale' | 'running-stale'
+): Promise<{ additionalReads: number; states: (string | null | undefined)[]; action: string | undefined; hidden: boolean }> => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', undefined);
+
+    const thread: SessionThread = {
+        id: 'thread-a',
+        agent: 'instruct',
+        origin: 'host',
+        status: 'running',
+        sequence: 1,
+        label: 'IN1',
+        invocationIds: ['inv-a'],
+        messages: []
+    };
+    const runningTurn: SessionTurn = {
+        id: 'turn-a',
+        index: 0,
+        prompt: 'hello thread',
+        threadId: 'thread-a',
+        status: 'running',
+        startedAt: T,
+        updatedAt: T + 100,
+        events: [
+            { type: 'start', agent: 'instruct', model: 'm1' },
+            { type: 'text', agent: 'instruct', delta: 'hello answer' }
+        ]
+    };
+    const doneTurn: SessionTurn = {
+        ...runningTurn,
+        status: 'done',
+        updatedAt: T + 200,
+        events: [...runningTurn.events, { type: 'text', agent: 'instruct', delta: ' done' }]
+    };
+    const cancelledTurn: SessionTurn = {
+        ...runningTurn,
+        status: 'cancelled',
+        updatedAt: T + 300
+    };
+    const initialDocument = snapshot({
+        id: 's1',
+        status: 'running',
+        updatedAt: T + 100,
+        harnessDefinition: descriptor(),
+        turns: [runningTurn],
+        threads: [thread]
+    });
+    const staleDocument = snapshot({
+        id: 's1',
+        status: mode === 'terminal-stale' ? 'idle' : 'running',
+        updatedAt: T + 200,
+        harnessDefinition: descriptor(),
+        turns: [mode === 'terminal-stale' ? doneTurn : { ...runningTurn, updatedAt: T + 200 }],
+        threads: [thread]
+    });
+    const patchDocument = snapshot({
+        id: 's1',
+        status: 'running',
+        updatedAt: T + 300,
+        harnessDefinition: descriptor(),
+        model: 'm2',
+        agentModels: { instruct: 'm2' },
+        turns: [runningTurn],
+        threads: [thread]
+    });
+    const terminalDocument = snapshot({
+        id: 's1',
+        status: 'idle',
+        updatedAt: T + 300,
+        harnessDefinition: descriptor(),
+        turns: [cancelledTurn],
+        threads: [{ ...thread, status: 'stopped' }]
+    });
+
+    let host = initialDocument;
+    let releaseDocument: SessionSnapshot | undefined;
+    localStorage.setItem(SESSION_KEY, 's1');
+
+    let holdPoll = false;
+    let pollStarts = 0;
+    let releasePoll!: () => void;
+    const pollAnswer = new Promise<Response>((resolve) => {
+        releasePoll = () => resolve(json({ session: staleDocument }));
+    });
+    const patches: unknown[] = [];
+
+    stubFetch((url, method, body) => {
+        if (url === '/api') return json(bootstrap({ sessions: [initialDocument] }));
+        if (url === '/api/models') return json({ models: ['m1', 'm2'] });
+        if (url === '/api/sessions' && method === undefined) return json({ sessions: [host] });
+        if (url === '/api/sessions/s1' && method === undefined) {
+            if (holdPoll) {
+                holdPoll = false;
+                pollStarts += 1;
+                return pollAnswer as unknown as Response;
+            }
+            if (releaseDocument !== undefined) return json({ session: releaseDocument });
+            return json({ session: host });
+        }
+        if (url === '/api/sessions/s1' && method === 'PATCH') {
+            patches.push(body);
+            return json({ session: patchDocument });
+        }
+        if (url === '/api/sessions/s1/threads/thread-a/cancel' && method === 'POST') {
+            host = terminalDocument;
+            return json({ cancelled: true });
+        }
+        if (url.endsWith('/messages')) return json({ error: { message: 'Unknown API route.' } }, 404);
+        return undefined;
+    }, () => releaseDocument ?? host);
+
+    await import('./main');
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tileStates()).toEqual(['streaming']);
+
+    // The first fallback tick is held open. No socket is present, so this is the
+    // actual pollSession continuation rather than an observer resync.
+    // Both the host probe and the direct route probe must see the held document;
+    // the adapter otherwise lets the direct probe replace it with the older host.
+    host = staleDocument;
+    bumpFixtureEpoch();
+    holdPoll = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pollStarts).toBe(1);
+    // Subsequent configuration reads use the accepted running document, while the
+    // already-held poll composition retains staleDocument.
+    host = initialDocument;
+
+    if (mode === 'terminal-stale') {
+        // A newer model PATCH moves only the watermark; accepted work remains running.
+        openAgents();
+        const select = viewedModelSelect();
+        select.value = 'm2';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        applyAction().click();
+        await vi.advanceTimersByTimeAsync(40);
+        await vi.advanceTimersByTimeAsync(40);
+        expect(patches).toEqual([{ agent_models: { instruct: 'm2' } }]);
+    } else {
+        // Stop the real thread. Its cancel reconciliation reads and applies the newer
+        // terminal document without cancelling the older fallback GET.
+        const tile = byClass('.tile', 'article');
+        tile.querySelector<HTMLButtonElement>('.tile-select')?.click();
+        await vi.advanceTimersByTimeAsync(40);
+        byClass('.tile-transcript-action .thread-delete', 'button').click();
+        await vi.advanceTimersByTimeAsync(40);
+        await vi.advanceTimersByTimeAsync(40);
+        expect(tileStates()).toEqual(['cancelled']);
+    }
+
+    // The adapter's direct probe runs only after the deferred host probe resolves.
+    // Keep staleDocument in place through that probe, then restore the server host
+    // for any subsequent poll.
+    host = staleDocument;
+    releaseDocument = staleDocument;
+    bumpFixtureEpoch();
+    releasePoll();
+    await vi.advanceTimersByTimeAsync(40);
+    await vi.advanceTimersByTimeAsync(40);
+    releaseDocument = undefined;
+    host = mode === 'terminal-stale' ? initialDocument : terminalDocument;
+
+    const readsBefore = metaReadsFor('s1').length;
+    await vi.advanceTimersByTimeAsync(1_100);
+    const action = byClass('.composer-action', 'button');
+    return {
+        additionalReads: metaReadsFor('s1').length - readsBefore,
+        states: tileStates(),
+        action: action.dataset.action,
+        hidden: action.hidden
+    };
+};
+
+it('keeps polling accepted running work when a stale terminal poll response is rejected', async () => {
+    expect(await heldPollScenario('terminal-stale')).toEqual({
+        additionalReads: 1,
+        states: ['streaming'],
+        action: 'stop',
+        hidden: false
+    });
+});
+
+it('stops polling terminal work when a stale running poll response is rejected', async () => {
+    expect(await heldPollScenario('running-stale')).toEqual({
+        additionalReads: 0,
+        states: ['cancelled'],
+        action: 'none',
+        hidden: true
+    });
 });
 
 // ---------------------------------------------------------------------------

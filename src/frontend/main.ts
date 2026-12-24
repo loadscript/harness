@@ -6140,6 +6140,11 @@ type Instance = {
     // composer's stop state (R10) and the topbar pill. The composer is NOT gated
     // by it: submitting another task is how a queue is built.
     pending: boolean;
+    // Observer and resync generations are owned by this instance. A background
+    // instance release can therefore invalidate its own obsolete completions
+    // without changing another instance's live watch.
+    resyncGeneration: number;
+    watchGeneration: number;
     // The latest authoritative COMPACT rows for this session, keyed by id (T5 R1:
     // a `TurnSummary`, never a recorded turn). Kept so pending state, activity and
     // reference validation answer without a document walk.
@@ -6461,6 +6466,8 @@ let booted = false;
 // The live queue observer for the selected session, if one is open. Aborting it
 // only unsubscribes (the server keeps running) — see api.ts observeSession.
 let watch: { instance: Instance; sessionId: string; controller: AbortController } | undefined;
+// Watch and resync generations live on each Instance. Global teardown invalidates
+// every known instance; releasing one background instance invalidates only itself.
 // R3: the ONE number that says what the centre column is supposed to show. It is raised by
 // USER NAVIGATION ONLY — three places, each one a thing the reader did:
 //   - `openSession` claims a value for itself (the header cycler, a strip pill, the
@@ -6776,6 +6783,8 @@ const ensureInstance = (descriptor: HarnessDescriptor): Instance => {
         panelDetails: new Map<string, PanelMedia>(),
         panelRequests: new Set<string>(),
         pending: false,
+        resyncGeneration: 0,
+        watchGeneration: 0,
         records: new Map<string, TurnSummary>(),
         // One store per instance: two harness views must not share a document, and a
         // session switch resets it rather than patching another conversation's tree.
@@ -13727,6 +13736,26 @@ const queueDepthOf = (session: SessionRecord): number => {
     return typeof depth === 'number' && Number.isFinite(depth) && depth > 0 ? depth : 0;
 };
 
+// The session revision travels on documents as `revision`, on receipts as
+// `session_revision`, and on session-state frames as `SessionStatePatch.revision`.
+// These are one monotonic domain. Legacy documents and action-list stubs may omit
+// it; absence therefore means "no watermark update", never a reason to reject a patch.
+const sessionRevisionOf = (session: unknown): number | undefined => {
+    const revision = (session as { revision?: unknown } | undefined)?.revision;
+    return typeof revision === 'number' && Number.isFinite(revision) ? revision : undefined;
+};
+
+// Advance one compiled document's revision watermark without ever moving it back.
+// The target is the live SessionView; receipts and header patches supply the same
+// revision domain through their own wire field names.
+const advanceSessionRevision = (target: unknown, revision: number | undefined): void => {
+    if (revision === undefined) return;
+    const accepted = sessionRevisionOf(target);
+    if (accepted === undefined || revision > accepted) {
+        (target as { revision?: number }).revision = revision;
+    }
+};
+
 const pendingOf = (session: SessionRecord): boolean => {
     if (queueDepthOf(session) > 0) return true;
     if (session.status === 'running') return true;
@@ -13760,6 +13789,13 @@ const pendingOf = (session: SessionRecord): boolean => {
 // `updatedAt` is absent from legacy fixtures: then nothing is recorded and the
 // caller never treats a snapshot as stale (graceful, no regression).
 const markSnapshot = (instance: Instance, session: SessionRecord): void => {
+    // Revision ordering is independent of the document's updatedAt stamp. In
+    // particular, a model PATCH can advance the revision without replacing the
+    // compiled document, so keep the same watermark there as well.
+    if (instance.compiled?.id === session.id) {
+        advanceSessionRevision(instance.compiled, sessionRevisionOf(session));
+    }
+
     const stamp = session.updatedAt;
 
     if (typeof stamp !== 'number' || !Number.isFinite(stamp)) return;
@@ -14968,6 +15004,12 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // The RAW record (`instance.snapshot`) is deliberately NOT written here — it
     // exists only after an explicit transcript/export read, which is the one surface
     // that quotes recorded events.
+    // The updatedAt watermark above still decides whether this document is accepted.
+    // Its revision is a separate ordering fact: an equal/newer document, or a legacy
+    // response without a revision, must never move the accepted session revision back.
+    const acceptedRevision =
+        instance.compiled?.id === session.id ? sessionRevisionOf(instance.compiled) : undefined;
+    advanceSessionRevision(session, acceptedRevision);
     instance.store.setView(session);
     instance.compiled = session;
 
@@ -15390,18 +15432,19 @@ const POLL_INTERVAL_MS = 1_000;
 // About two minutes. Long enough for a real run, short enough that a stuck
 // session stops asking rather than polling forever.
 const POLL_MAX_ATTEMPTS = 120;
-// One second between observer reconnects: long enough not to spin against a
-// server that is closing the stream, short enough to feel live again.
-const RECONNECT_DELAY_MS = 1_000;
 
-// Recompute the pending flag from the latest turn records. The snapshot path sets
-// it from the session; this is the incremental path for `turn` upserts, so Stop
-// lights the moment a task is accepted and clears when the last record settles.
+// Recompute the pending flag from the compiled session and latest turn records.
+// Header patches and row ops can change either authority independently: a running
+// session or positive queue depth still needs following even when every retained
+// row is settled, while the record fallback covers an op not yet folded into the
+// compiled document.
 const refreshPending = (instance: Instance): void => {
-    instance.pending = [...instance.records.values()].some((turn) => {
-        const status = turn.status as string;
-        return status === 'running' || status === 'queued';
-    });
+    instance.pending =
+        isPendingView(instance.compiled) ||
+        [...instance.records.values()].some((turn) => {
+            const status = turn.status as string;
+            return status === 'running' || status === 'queued';
+        });
 };
 
 // T49: the receipt a submit answers, merged IN PLACE.
@@ -15436,7 +15479,12 @@ const applyReceiptRow = (instance: Instance, record: TurnRowView, receipt: TaskR
         // (../shared/harness-api.ts:790): the queue figure is `queue_depth`, and the row's own
         // status is what paints `queued` on the tile. A steer opens no slot and leaves both alone.
         if (live) compiled.status = 'running';
-        (compiled as { revision?: number }).revision = receipt.session_revision;
+        // Receipts can resolve out of order. Advance the existing document revision
+        // watermark, but never let an older receipt move it backwards.
+        advanceSessionRevision(
+            compiled,
+            Number.isFinite(receipt.session_revision) ? receipt.session_revision : undefined
+        );
         if (typeof receipt.queue_position === 'number') compiled.queueDepth = receipt.queue_position;
 
         upsertSummary(compiled, record);
@@ -15524,6 +15572,15 @@ const stopPolling = (): void => {
 // receipt, a cancel's reconciliation, or a resync) — and a re-point is housekeeping, which
 // must never cancel an explicit open the reader is still waiting for.
 const stopWatching = (): void => {
+    // This is a global teardown/re-point: retire every known instance generation,
+    // including the watch owner if it has already left the instance map. Background
+    // releases use the narrower per-instance path in releaseSessionState instead.
+    const owners = new Set(instances.values());
+    if (watch !== undefined) owners.add(watch.instance);
+    for (const instance of owners) {
+        instance.resyncGeneration += 1;
+        instance.watchGeneration += 1;
+    }
     if (watch !== undefined) watch.controller.abort();
     watch = undefined;
 };
@@ -15740,7 +15797,32 @@ const applyHeaderPatch = (instance: Instance, patch: SessionView): void => {
     // `applySessionPatch`): `turns`, `displays` and `olderCursor` are never written here, so
     // the rows keep flowing from `turn.upsert`, and a document that IS authoritative still
     // arrives as a `view` item.
+    //
+    // Session-state revisions order the header against documents and receipts. Reject a
+    // strictly older patch BEFORE status, queue, revision, or pending state changes. Equal
+    // and newer patches retain the existing merge behavior; an absent revision is the
+    // legacy/action-list shape and remains applicable without advancing the watermark.
+    const sessionStatePatch = patch.actions === undefined;
+    const patchRevision = sessionRevisionOf(patch);
+    const acceptedRevision = sessionRevisionOf(view);
+    if (
+        sessionStatePatch &&
+        patchRevision !== undefined &&
+        acceptedRevision !== undefined &&
+        patchRevision < acceptedRevision
+    ) {
+        return;
+    }
+
+    // The server's sessionStatePatchOf omits queue_depth when pendingCountOf is zero.
+    // A session-state patch therefore states an empty queue by omission; retaining the
+    // previous positive depth would leave terminal idle sessions permanently armed.
+    // Action-list stubs also carry `status: 'idle'`, but their `actions` field marks them
+    // as metadata-only patches and must not clear a real queue.
+    const omittedEmptyQueue = sessionStatePatch && patch.status !== undefined && patch.queueDepth === undefined;
     applySessionPatch(view, patch);
+    if (sessionStatePatch) advanceSessionRevision(view, patchRevision);
+    if (omittedEmptyQueue) view.queueDepth = 0;
 
     // R2: the composer edits the LIVE per-agent map, so the patch is the newest statement
     // of it this client has. The frozen team is definition data a patch never carries.
@@ -15764,27 +15846,46 @@ const applyHeaderPatch = (instance: Instance, patch: SessionView): void => {
     }
 };
 
-// Re-read the session after an observer ends, then reopen it only if work is
-// still pending. A drained queue already delivered its final document.
+// Re-read the session after an observer ends. If work is still pending and no
+// replacement observer opened meanwhile, hand the conversation to bounded polling:
+// an open socket may keep refusing its session subscription, so re-dialling directly
+// would otherwise recreate the same observe/end/resync cycle without an attempt cap.
+// A drained queue already delivered its final document and starts no poll.
 const resyncSession = async (instance: Instance, sessionId: string): Promise<void> => {
-    if (instance.sessionId !== sessionId) return;
+    // The watch that owned this resync may still be the live Stop reconciliation
+    // watch. A replacement watch has a new generation and makes this operation obsolete.
+    const owner = watch;
+    const ownerGeneration = instance.watchGeneration;
+    const generation = ++instance.resyncGeneration;
+    // A resync belongs to one observer operation, not merely to a session id. A
+    // replacement watch, a newer resync, navigation, or an accepted terminal document
+    // makes both its success and failure continuations obsolete.
+    const current = (): boolean =>
+        generation === instance.resyncGeneration &&
+        instance.watchGeneration === ownerGeneration &&
+        instance.sessionId === sessionId &&
+        watch === owner &&
+        instance.pending;
+
+    if (!current()) return;
 
     try {
         const view = await getView(sessionId);
-        if (instance.sessionId !== sessionId) return;
+        if (!current()) return;
 
         applyView(instance, view);
 
-        if (instance.pending && watch === undefined) {
-            window.setTimeout(() => {
-                if (instance.sessionId === sessionId && instance.pending && watch === undefined) {
-                    startWatching(instance, sessionId);
-                }
-            }, RECONNECT_DELAY_MS);
-        }
+        // applyView may have rejected a stale response. The accepted instance state,
+        // not the raw response, decides whether bounded polling is still needed.
+        if (!current() || watch !== undefined) return;
+
+        // pollSession owns the one-second cadence, the 120-attempt bound and the
+        // terminal stop. It also stops any stale watch before each fallback run.
+        pollSession(instance, sessionId);
     } catch {
-        // The re-read failed too: fall back to bounded polling, which reports its own
-        // trouble. The task is unaffected either way.
+        // A failed re-read falls back only while this exact operation still owns the
+        // current pending session. In particular, never abort a replacement watch.
+        if (!current() || watch !== undefined) return;
         pollSession(instance, sessionId);
     }
 };
@@ -15815,6 +15916,7 @@ const startWatching = (instance: Instance, sessionId: string): void => {
 
     const controller = new AbortController();
     watch = { instance, sessionId, controller };
+    const observerGeneration = instance.watchGeneration;
 
     void observeView(sessionId, (item) => onViewItem(instance, sessionId, item, controller), controller.signal, {
         // T3 (R4): the plane lost its position — a dropped socket (./stream.ts now
@@ -15826,8 +15928,11 @@ const startWatching = (instance: Instance, sessionId: string): void => {
         onRecover: () => recoverAfterDrop(instance, sessionId)
     })
         .then(() => {
-            if (watch?.controller !== controller) return;
+            if (watch?.controller !== controller || observerGeneration !== instance.watchGeneration) return;
             watch = undefined;
+            // A terminal document or a session switch owns the next state; do not
+            // start background polling for an observation that has already ended.
+            if (instance.sessionId !== sessionId || !instance.pending) return;
 
             // T50: an observation that ended because this host has NO transport at all is the
             // degraded case ./view-shell.ts:485-490 names out loud — "the caller's bounded-poll
@@ -15859,14 +15964,17 @@ const startWatching = (instance: Instance, sessionId: string): void => {
         })
         .catch(() => {
             // An aborted observer is a deliberate unsubscribe, not an error.
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || observerGeneration !== instance.watchGeneration) return;
             if (watch?.controller === controller) watch = undefined;
 
             // Losing the live stream is not a run failure: polling continues to
             // paint the same session, so neither the app-scoped pill nor the pane's
             // error note is touched (R1/R3). A genuine failure of that fallback is
-            // reported by `pollSession` itself.
-            if (instance.sessionId === sessionId) pollSession(instance, sessionId);
+            // reported by `pollSession` itself. A replacement watch or terminal
+            // accepted state makes this completion obsolete.
+            if (instance.sessionId === sessionId && instance.pending && watch === undefined) {
+                pollSession(instance, sessionId);
+            }
         });
 };
 
@@ -15874,8 +15982,13 @@ const startWatching = (instance: Instance, sessionId: string): void => {
 // reloaded mid-run and cannot attach). It never POSTS a task, so it can never start a
 // second run, and each poll costs the compact document: no recorded events.
 const pollSession = (instance: Instance, id: string): void => {
+    // An obsolete completion must not tear down a newer session's watch.
+    if (instance.sessionId !== id) return;
+
     stopPolling();
     stopWatching();
+    // Terminal accepted state is quiescent: do not even schedule the first GET.
+    if (!instance.pending) return;
 
     const token = pollToken;
     let attempts = 0;
@@ -15884,6 +15997,11 @@ const pollSession = (instance: Instance, id: string): void => {
         if (token !== pollToken) return;
         // The card was pointed elsewhere (new session, another selection).
         if (instance.sessionId !== id) return;
+        // A newer terminal document may have arrived after this timer was armed.
+        if (!instance.pending) {
+            stopPolling();
+            return;
+        }
 
         attempts += 1;
 
@@ -15891,7 +16009,7 @@ const pollSession = (instance: Instance, id: string): void => {
         try {
             session = await getView(id);
         } catch (error) {
-            if (token !== pollToken) return;
+            if (token !== pollToken || instance.sessionId !== id || watch !== undefined) return;
 
             stopPolling();
             // A lost fallback is a real connectivity failure for THIS conversation,
@@ -15901,7 +16019,7 @@ const pollSession = (instance: Instance, id: string): void => {
             return;
         }
 
-        if (token !== pollToken) return;
+        if (token !== pollToken || instance.sessionId !== id || watch !== undefined) return;
 
         upsertSession(session);
         // Pending is derived from the document (queue included), not from the old
@@ -15909,7 +16027,11 @@ const pollSession = (instance: Instance, id: string): void => {
         // still needs to be followed.
         applyView(instance, session);
 
-        if (!pendingOf(session)) {
+        // The response may have lost the snapshot watermark race. Use the accepted
+        // instance state: a stale terminal response cannot stop accepted running
+        // work, and a stale running response cannot revive a terminal session.
+        if (token !== pollToken || instance.sessionId !== id) return;
+        if (!instance.pending) {
             stopPolling();
             return;
         }
@@ -15941,6 +16063,16 @@ const pollSession = (instance: Instance, id: string): void => {
 // ONE session (turn-display.ts:50), and `panelDetails` because a full panel the reader
 // expanded belongs to a step of the previous conversation.
 const releaseSessionState = (instance: Instance): void => {
+    // Pending and generations belong to the released instance only. A background
+    // A release must not invalidate B's watch or an in-flight B resync. If A owns
+    // the global watch, abort just that watch; otherwise leave B's watch untouched.
+    instance.resyncGeneration += 1;
+    instance.watchGeneration += 1;
+    if (watch?.instance === instance) {
+        watch.controller.abort();
+        watch = undefined;
+    }
+    instance.pending = false;
     instance.snapshot = undefined;
     instance.snapshotMark = undefined;
     instance.compiled = undefined;
@@ -16228,7 +16360,9 @@ const openSession = async (id: string, options?: { stale?: () => boolean; automa
 
     rememberSession(id);
 
-    if (pendingOf(session)) {
+    // applyView may have rejected this response as older than the accepted document.
+    // Re-observe from the accepted pending state, never from the raw response's flag.
+    if (target.pending) {
         // R4: a reloaded/selected session with a live queue gets the observer, not
         // a one-way poll — queued tasks advance and stream here automatically.
         // No header write: pending work is session state, shown on its tiles.
