@@ -86,11 +86,24 @@ const serverTurn = (options: {
     events: options.events
 });
 
+// Every mount owns board timers, including boards detached by a later mount in the same test.
+// Track them all so `afterEach` can use the board's public teardown even when an assertion fails.
+const mountedBoards = new Set<ReturnType<typeof createTurnBoard>>();
+
 const mount = () => {
     const board = createTurnBoard({});
+    mountedBoards.add(board);
     document.body.replaceChildren(board.element);
     return board;
 };
+
+afterEach(() => {
+    // `TurnBoard.destroy` stops each tile and every nested invocation clock; removing only the
+    // DOM would leave those 250ms intervals painting into the next test's environment.
+    for (const board of mountedBoards) board.destroy();
+    mountedBoards.clear();
+    document.body.replaceChildren();
+});
 
 // A live tile bound to a server id: `bind` is what makes `blocks()` describable, exactly like
 // the streamed path in main.ts.

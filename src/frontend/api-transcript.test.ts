@@ -136,6 +136,7 @@ describe('listTranscriptMessages', () => {
         expect(await listTranscriptMessages('s1', 't1')).toEqual({
             items: messagePage.items,
             nextCursor: 'c2',
+            observedAt: 900,
             revision: 4,
             limit: 25,
             total: 3,

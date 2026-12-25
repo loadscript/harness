@@ -1,4 +1,5 @@
-// Shared types for @underload/harness.
+// Canonical display/domain types for @loadscript/harness.
+// REST wire DTOs live in ../shared/harness-api.ts; these types stay isomorphic and type-only.
 //
 // The split this file encodes:
 //   - Agent  = the brain. Owns the model, the instruction, the message history,
@@ -95,6 +96,8 @@ export type ToolMediaDescriptor = {
     mime: string;
     // Decoded byte length, always < the download profile's per-attachment cap.
     size: number;
+    // Rust `quality_reduced`: omitted for ordinary captures and present only for a fallback profile.
+    qualityReduced?: boolean;
 };
 
 // A tool invocation requested by the model. `arguments` stays a raw JSON string

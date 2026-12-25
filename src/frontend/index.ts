@@ -22,7 +22,9 @@
 // lives in `../shared` so this folder never imports server code at runtime.
 //
 // Cross-references:
-//   - ./api.ts       — API root resolution, fetch client, SSE parser
+//   - ./api.ts       — API root resolution, fetch client, preview REST clients
+//   - ./sse.ts       — incremental regenerate/sample SSE parser and terminal consumer
+//   - ./stream.ts    — public `harness.v1` WebSocket observation client
 //   - ./deployment.ts — the local/LAN server chain a GitHub Pages host probes
 //   - ./contract.ts  — wire validation/presentation helpers
 //   - ./extensions/  — the plug-and-play panel seam: panel KINDS and shell panels a
@@ -32,6 +34,8 @@
 //   - ./main.ts      — the app shell (NOT exported: it boots on import)
 //   - ../../package.json — "exports[./frontend]"
 export * from './api';
+export * from './sse';
+export * from './stream';
 export * from './contract';
 export * from './extensions';
 export * from './ui/activity';
@@ -49,6 +53,5 @@ export * from './ui/tokens';
 export * from './ui/tools';
 export * from './ui/turns';
 // NOT exported: `./ui/usage-summary`, `./ui/threads`, `./ui/composer` and the other
-// shell-only modules. `src/structure.test.ts` pins this exact list, and the helper the
-// dialog needs is imported directly by `main.ts` — the same route every other `ui/`
-// module the shell uses takes.
+// shell-only modules. The REST/SSE/WebSocket transport exports above are the public
+// client surface; the dialog's remaining helpers are imported directly by `main.ts`.

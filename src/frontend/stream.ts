@@ -18,17 +18,19 @@
 //      NO SSE, no fallback transport, and NO reconnect-to-HTTP-snapshot.
 //   2. Resume input is `hello` ONLY, and only as the FIRST frame of a connection
 //      (a late `hello` is refused with `late_hello`). A reconnect therefore sends
-//      `{ epoch, cursor }` from the highest frame it APPLIED, then re-opens its
-//      subscriptions; a subscription's own `cursor` overrides the hello cursor.
-//   3. A `hello` is sent only when there is something to resume. With none, the
-//      server starts each subscription fresh at its own current position, which is
-//      what a first connection wants.
+//      the known `epoch` and, while valid, the cursor from the highest frame it
+//      APPLIED, then re-opens its subscriptions; a subscription's own `cursor`
+//      overrides the hello cursor.
+//   3. A first connection has no epoch and sends no `hello`. After a dead cursor
+//      is cleared, the hello carries only the epoch; the server starts each
+//      subscription fresh at its own current position.
 //   4. `subscription_state` is the reconciliation anchor: its `revisions` + `seq`
 //      tell the caller which later frames a REST read already covers, and
 //      `replayed_frames > 0` tells a resuming client it received history.
 //   5. GAP = `sequence > expected` on a subscription. The client says so
-//      (re-subscribes that subscription with its last cursor and reports a
-//      `frames_dropped` resync) instead of quietly rendering a wrong view.
+//      (re-subscribes that subscription with its last APPLIED cursor and reports
+//      a `frames_dropped` resync). The gap-revealing frame is withheld until
+//      replay; duplicate/older sequences and stale epochs/revisions are ignored.
 //   6. `resync_required` re-reads ONLY the resources the frame names, as bounded
 //      pages (`link` already carries its page size). Never a snapshot boot.
 //   7. A dropped connection NEVER cancels a task. Execution is server-owned; this
@@ -43,12 +45,17 @@
 // an explicit `socketFactory` double, and `createHarnessStream` reports a missing
 // global only when no factory was given.
 
-import { HARNESS_WS_SUBPROTOCOL } from '../shared/harness-api';
-import { HARNESS_WS_STREAM_LIMITS, isHarnessServerFrame } from '../shared/harness-stream';
+import { HARNESS_WS_SUBPROTOCOL } from '@loadscript/harness/shared/harness-api';
+import {
+    HARNESS_WS_CLOSE_CODES,
+    HARNESS_WS_STREAM_LIMITS,
+    isHarnessServerFrame
+} from '@loadscript/harness/shared/harness-stream';
 import type {
     WsClientMessage,
     WsProtocolError,
     WsResyncRequired,
+    WsRevisionRecord,
     WsServerMessage,
     WsStreamLimits,
     WsSubscribe,
@@ -57,7 +64,7 @@ import type {
     WsSubscriptionState,
     WsUpdate,
     WsWelcome
-} from '../shared/harness-stream';
+} from '@loadscript/harness/shared/harness-stream';
 import { streamSocketUrl } from './api';
 
 // The minimum socket surface this client drives. Declared structurally (not as
@@ -181,14 +188,11 @@ const tunablesOf = (override: Partial<WsStreamLimits> | undefined): Tunables => 
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 10_000;
 
-// The client's own close code for "the server stopped answering heartbeats": a
-// browser gives no timeout for a half-open socket, so a silent peer is detected by
-// the contract's own heartbeat budget and dialed again by this client.
-const HEARTBEAT_LOSS_CODE = 4408;
-
 export const createHarnessStream = (options: StreamClientOptions = {}): HarnessStreamClient => {
     const handlers = options.handlers ?? {};
-    const limits = tunablesOf(options.limits);
+    // Welcome is authoritative for the connection in force; a deployment may
+    // tune heartbeat/backpressure values inside the canonical declared bounds.
+    let limits = tunablesOf(options.limits);
 
     // Timers are injectable so a test can fire a heartbeat deadline or a reconnect
     // backoff on demand instead of sleeping.
@@ -226,6 +230,7 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
     // epoch is refused with `epoch_mismatch`, which is the honest answer rather
     // than a silently wrong replay.
     let epoch: string | null = null;
+    let negotiatedEpoch: string | null = null;
     let cursor: string | null = null;
 
     // Subscriptions live here, keyed by the id THIS client chose (unique per
@@ -238,6 +243,28 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
     // frame of a fresh subscription cannot "gap".
     const expected = new Map<string, number | null>();
 
+    // Epoch of the last accepted baseline for each subscription. Update frames
+    // do not repeat it, so this is the only way to reject a late frame from an
+    // older server lifetime without confusing it with a new connection.
+    const subscriptionEpochs = new Map<string, string>();
+
+    // Revision records are keyed by epoch + resource + instance. A late REST
+    // baseline or payload with a smaller revision is stale and is not delivered
+    // to the pane; sequence/cursor bookkeeping still advances on the wire.
+    const revisionRecords = new Map<string, WsRevisionRecord>();
+    const revisionKey = (resource: string, id: string | null, recordEpoch: string): string =>
+        `${recordEpoch}\u0000${resource}\u0000${id ?? ''}`;
+    const isStaleRevision = (record: WsRevisionRecord): boolean => {
+        const current = revisionRecords.get(revisionKey(record.resource, record.id, record.epoch));
+        return current !== undefined && record.revision < current.revision;
+    };
+    const rememberRevision = (record: WsRevisionRecord): void => {
+        if (!isStaleRevision(record)) revisionRecords.set(revisionKey(record.resource, record.id, record.epoch), record);
+    };
+    const rememberRevisionBaseline = (records: readonly WsRevisionRecord[]): void => {
+        for (const record of records) rememberRevision(record);
+    };
+
     // Registrations the server has ACKNOWLEDGED with a `subscription_state` frame (T3).
     // This is what tells a re-registration from an initial one: a `resync_required` that
     // ANSWERS a subscribe never registered the id at all
@@ -249,6 +276,48 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
     // is harmless noise, and this set is what keeps the client from sending one.
     const registered = new Set<string>();
 
+    // A resumed subscription receives its state first, then retained update
+    // frames whose original subscription ids may differ from the new id. Track
+    // each state->replay burst separately so those frames are routed to the
+    // subscription named by the state, not to the original id's scope.
+    type ReplayBurst = {
+        targetId: string;
+        remaining: number;
+        stateSequence: number;
+        stateCursor: string;
+        // Rust's state sequence is the LAST replayed sequence. The retained
+        // window is contiguous, so the count also gives the first sequence that
+        // this burst must consume; this is what makes seq == state.sequence valid.
+        nextSequence: number;
+    };
+    const replayBursts = new Map<string, ReplayBurst>();
+    const replayAliases = new Map<string, string>();
+
+    const clearReplay = (subId: string): void => {
+        replayBursts.delete(subId);
+        for (const [alias, target] of replayAliases) {
+            // An alias belongs to one target only. Do not remove an alias that
+            // has since been rebound to another replay burst.
+            if (target === subId) replayAliases.delete(alias);
+        }
+    };
+    const clearAllReplays = (): void => {
+        replayBursts.clear();
+        replayAliases.clear();
+    };
+
+    // Replay windows are scoped by resource, never merely by subscription id.
+    // An original id that names another scope/resource must not be aliased to
+    // the state frame's subscription.
+    const sameScope = (left: StreamSubscriptionSpec, right: StreamSubscriptionSpec): boolean => {
+        if (left.scope !== right.scope) return false;
+        if (left.scope === 'global') return true;
+        if (left.sessionId !== right.sessionId) return false;
+        if (left.scope === 'thread') return left.threadId === right.threadId;
+        if (left.scope === 'turn') return left.turnId === right.turnId;
+        return true;
+    };
+
     const setStatus = (next: StreamStatus): void => {
         if (current === next) return;
         current = next;
@@ -259,6 +328,25 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
         if (next === 'open' || next === 'closed') forcedWhileDown = false;
 
         handlers.onStatus?.(next);
+    };
+
+    // A new server epoch invalidates every retained cursor. The current socket
+    // may already have sent its hello/subscribes; the server's resync frame is
+    // the recovery signal, while this reset prevents a late old-epoch baseline
+    // from becoming the next resume position.
+    const acceptEpoch = (next: string): void => {
+        if (epoch !== null && epoch !== next) {
+            cursor = null;
+            registered.clear();
+            clearAllReplays();
+            subscriptionEpochs.clear();
+            for (const sub of subs.values()) {
+                sub.cursor = null;
+                sub.sequence = 0;
+                expected.set(sub.id, null);
+            }
+        }
+        epoch = next;
     };
 
     const send = (message: WsClientMessage): boolean => {
@@ -291,7 +379,13 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
         let frame: WsSubscribe;
 
         if (spec.scope === 'global') {
-            frame = { type: 'subscribe', subscription_id: sub.id, scope: 'global', pace: spec.pace ?? 'ordered' };
+            frame = {
+                type: 'subscribe',
+                subscription_id: sub.id,
+                scope: 'global',
+                pace: spec.pace ?? 'ordered',
+                ...(sub.cursor === null || sub.cursor === '' ? {} : { cursor: sub.cursor })
+            };
         } else if (spec.scope === 'thread' && spec.sessionId !== undefined && spec.threadId !== undefined) {
             // T3: the thread scope carries its OWN cursor, exactly like `session` and
             // `turn`. The broker accepts one for every scope (../server/stream/broker.ts:720
@@ -324,7 +418,7 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
                 pace: spec.pace ?? 'ordered',
                 ...(sub.cursor === null || sub.cursor === '' ? {} : { cursor: sub.cursor })
             };
-        } else if (spec.sessionId !== undefined) {
+        } else if (spec.scope === 'session' && spec.sessionId !== undefined) {
             frame = {
                 type: 'subscribe',
                 subscription_id: sub.id,
@@ -370,7 +464,7 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
             if (current === 'open') {
                 // Silent peer: close from THIS side with the contract's own code and let
                 // the reconnect path resume from the last cursor.
-                socket?.close(HEARTBEAT_LOSS_CODE, 'heartbeat timeout');
+                socket?.close(limits.heartbeatTimeoutCloseCode, 'heartbeat timeout');
 
                 return;
             }
@@ -385,7 +479,7 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
             // "the attempt itself is dead", so it ends the attempt and re-dials with
             // backoff instead of pretending the plane is alive.
             if (current === 'connecting' || current === 'reconnecting') {
-                dropConnection(HEARTBEAT_LOSS_CODE, 'connect timeout');
+                dropConnection(limits.heartbeatTimeoutCloseCode, 'connect timeout');
             }
         }, timeoutMs);
     };
@@ -441,6 +535,9 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
         // registration is considered acknowledged any more: the server dropped all of
         // them with the connection.
         for (const id of expected.keys()) expected.set(id, null);
+        for (const sub of subs.values()) sub.sequence = 0;
+        subscriptionEpochs.clear();
+        clearAllReplays();
         registered.clear();
 
         // A snapshot of the registrations: a pane's `onResync` may unsubscribe or
@@ -482,9 +579,21 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
     // one are still retained) and "start at the server's current position" (a refused
     // cursor: retaining it would just be refused again).
     const reregister = (sub: StreamSubscription, keepCursor: boolean): void => {
-        expected.set(sub.id, null);
+        clearReplay(sub.id);
 
-        if (!keepCursor) sub.cursor = null;
+        if (keepCursor) {
+            // A client-detected gap must keep its last APPLIED position until
+            // the resumed state/replay arrives. Resetting expected to null here
+            // would let the gap-revealing frame apply again outside that replay.
+            expected.set(sub.id, sub.sequence + 1);
+        } else {
+            // A refused cursor starts a fresh registration at the server's
+            // current position; its next state frame is the new anchor.
+            expected.set(sub.id, null);
+            sub.sequence = 0;
+            subscriptionEpochs.delete(sub.id);
+            sub.cursor = null;
+        }
 
         // T3b: the goodbye is sent only when THIS client believes the server holds the
         // id. An `unsubscribe` naming an id the server does not hold is answered with a
@@ -500,6 +609,165 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
         sendSubscribe(sub);
     };
 
+    // Payloads that carry a canonical revision can be checked against the
+    // subscription baseline. Other update kinds are invalidations or display
+    // folds and deliberately have no per-frame revision to compare.
+    const revisionOfUpdate = (raw: WsUpdate, sub: StreamSubscription): WsRevisionRecord | undefined => {
+        const recordEpoch = epoch ?? subscriptionEpochs.get(sub.id) ?? '';
+
+        if (raw.kind === 'session.updated') {
+            return { resource: 'session', id: raw.session.id, revision: raw.session.revision, epoch: recordEpoch };
+        }
+
+        if (raw.kind === 'usage.updated') {
+            const id = raw.usage_patch.turn_id ?? raw.turn_id ?? sub.spec.sessionId ?? null;
+            return id === null
+                ? undefined
+                : { resource: 'usage', id, revision: raw.usage_patch.revision, epoch: recordEpoch };
+        }
+
+        if (raw.kind === 'transcript.updated') {
+            return {
+                resource: 'transcript',
+                id: raw.transcript.thread_id,
+                revision: raw.transcript.revision,
+                epoch: recordEpoch
+            };
+        }
+
+        return undefined;
+    };
+
+    // The state cursor is the reconciliation anchor for the whole replay
+    // burst. Finishing a burst restores normal next-sequence/duplicate rules
+    // at state.sequence + 1, even when the last replay frame used an old id.
+    const finishReplay = (sub: StreamSubscription, burst: ReplayBurst): void => {
+        expected.set(sub.id, burst.stateSequence + 1);
+        cursor = burst.stateCursor;
+        sub.cursor = burst.stateCursor;
+        sub.sequence = burst.stateSequence;
+        clearReplay(sub.id);
+    };
+
+    const replayCandidate = (
+        raw: WsUpdate,
+        burst: ReplayBurst
+    ): { sub: StreamSubscription; burst: ReplayBurst } | undefined => {
+        if (burst.remaining <= 0) return undefined;
+
+        const sub = subs.get(burst.targetId);
+        if (sub === undefined) return undefined;
+
+        const isTarget = raw.subscription_id === sub.id;
+        // If the id belongs to another live subscription, its resource scope is
+        // the guard against aliasing a frame to the wrong pane. Unknown ids are
+        // retained-frame ids from the subscription named by the state frame.
+        const original = subs.get(raw.subscription_id);
+        if (original !== undefined && original.id !== sub.id && !sameScope(original.spec, sub.spec)) {
+            return undefined;
+        }
+
+        // Retained frames cannot be above the state anchor. A target-id frame
+        // above it is returned so applyUpdate can recover instead of applying
+        // an out-of-order live frame in the middle of a replay.
+        if (raw.sequence > burst.stateSequence && !isTarget) return undefined;
+
+        return { sub, burst };
+    };
+
+    // Resolve an update through an active replay alias first. Once the burst
+    // is complete the alias is gone, so a later frame with the original id is
+    // handled only by its own still-registered subscription (or ignored).
+    const replayFor = (raw: WsUpdate): { sub: StreamSubscription; burst: ReplayBurst } | undefined => {
+        const aliasTarget = replayAliases.get(raw.subscription_id);
+        if (aliasTarget !== undefined) {
+            const burst = replayBursts.get(aliasTarget);
+            if (burst !== undefined) return replayCandidate(raw, burst);
+            replayAliases.delete(raw.subscription_id);
+        }
+
+        const candidates = [...replayBursts.values()]
+            .map((burst) => replayCandidate(raw, burst))
+            .filter((candidate): candidate is { sub: StreamSubscription; burst: ReplayBurst } => candidate !== undefined);
+
+        // A target id disambiguates simultaneous bursts. Otherwise an unknown
+        // id with more than one possible burst is ambiguous and must not be
+        // guessed; the ordinary direct subscription lookup remains available.
+        if (candidates.length > 1) {
+            const directTarget = candidates.find((candidate) => candidate.sub.id === raw.subscription_id);
+            return directTarget;
+        }
+
+        return candidates[0];
+    };
+
+    const applyUpdate = (sub: StreamSubscription, raw: WsUpdate, replay?: ReplayBurst): void => {
+        const subEpoch = subscriptionEpochs.get(sub.id);
+
+        // Replay frames inherit the NEW subscription's epoch, not the epoch
+        // of the original id that happens to be spelled on the wire.
+        if (subEpoch !== undefined && epoch !== null && subEpoch !== epoch) {
+            recover(sub);
+            return;
+        }
+
+        if (replay === undefined) {
+            const want = expected.get(sub.id);
+
+            // Normal traffic suppresses duplicates and withholds a
+            // gap-revealing frame until its cursor replay arrives.
+            if (want !== null && want !== undefined && raw.sequence < want) return;
+            if (want !== null && want !== undefined && raw.sequence > want) {
+                recover(sub);
+                return;
+            }
+        } else {
+            if (replay.remaining <= 0) return;
+
+            // Retained frames name the ORIGINAL subscription(s). Alias each
+            // such id to the state frame's new id for this burst; live frames
+            // after the burst use the new id again.
+            if (raw.subscription_id !== sub.id) replayAliases.set(raw.subscription_id, sub.id);
+
+            // A replay burst has its own wire-order cursor. In particular the
+            // first frame may equal state.sequence; normal `state.sequence + 1`
+            // duplicate suppression must not discard it.
+            if (raw.sequence < replay.nextSequence) return;
+            if (raw.sequence > replay.nextSequence) {
+                // The gap-revealing frame is withheld. Recovery uses the last
+                // APPLIED replay cursor, so the missing sequence and this frame
+                // are both delivered by the next valid replay.
+                recover(sub);
+                return;
+            }
+        }
+
+        const revision = revisionOfUpdate(raw, sub);
+        const stale = revision === undefined ? false : isStaleRevision(revision);
+        if (revision !== undefined && !stale) rememberRevision(revision);
+
+        expected.set(sub.id, raw.sequence + 1);
+        cursor = raw.cursor;
+        sub.cursor = raw.cursor;
+        sub.sequence = raw.sequence;
+
+        if (replay !== undefined) {
+            replay.nextSequence += 1;
+            replay.remaining -= 1;
+            if (replay.remaining === 0) finishReplay(sub, replay);
+        }
+
+        // A stale payload is still a consumed sequence position, but it is
+        // not new evidence and must not repaint the caller's view model.
+        if (!stale) sub.spec.onUpdate?.(raw);
+
+        // Acking is optional everywhere else, and an ack on an unpaced
+        // subscription is ignored rather than an error, so this client acks
+        // whenever it was asked to pace and never otherwise. Replay acks use
+        // the NEW subscription id, never the original retained-frame id.
+        if (sub.spec.pace === 'ack') send({ type: 'ack', subscription_id: sub.id, sequence: raw.sequence });
+    };
+
     const handleFrame = (raw: unknown): void => {
         // The union is discriminated on `type`; anything else is data to tolerate,
         // never a reason to drop the connection.
@@ -512,9 +780,17 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
         handlers.onFrame?.(raw);
 
         if (raw.type === 'welcome') {
+            if (raw.protocol !== HARNESS_WS_SUBPROTOCOL) {
+                handlers.onUnknownFrame?.(raw);
+                return;
+            }
+
             attempts = 0;
-            epoch = raw.epoch;
+            negotiatedEpoch = raw.epoch;
+            acceptEpoch(raw.epoch);
+            if (raw.limits !== undefined) limits = tunablesOf(raw.limits);
             handlers.onWelcome?.(raw);
+            armHeartbeatWatch();
 
             return;
         }
@@ -523,13 +799,59 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
             // A state frame for a subscription this client already released is
             // ignored: the id is ours, so an unknown id means "no pane wants this".
             const sub = subs.get(raw.subscription_id);
-            epoch = raw.epoch;
-            cursor = raw.cursor;
-
             if (sub === undefined) return;
 
+            // The welcome on THIS socket is the epoch authority. A late baseline
+            // from another epoch is stale evidence, not a new resume position.
+            if (negotiatedEpoch !== null && raw.epoch !== negotiatedEpoch) {
+                sub.spec.onResync?.({
+                    type: 'resync_required',
+                    subscription_id: sub.id,
+                    reason: 'epoch_mismatch',
+                    epoch: negotiatedEpoch,
+                    cursor: sub.cursor ?? '',
+                    resources: []
+                });
+                reregister(sub, false);
+                return;
+            }
+
+            // While the server holds this registration, an older or equal
+            // baseline is stale/duplicate evidence. Re-registration deliberately
+            // clears `registered` first, so a fresh seq0 baseline is accepted
+            // instead of being compared with the old sequence space.
+            if (registered.has(raw.subscription_id)) {
+                if (raw.sequence <= sub.sequence) return;
+            }
+
+            if (epoch !== null && raw.epoch !== epoch) acceptEpoch(raw.epoch);
+            clearReplay(sub.id);
+            epoch = raw.epoch;
+            cursor = raw.cursor;
             sub.cursor = raw.cursor;
+            sub.sequence = raw.sequence;
             expected.set(raw.subscription_id, raw.sequence + 1);
+            subscriptionEpochs.set(raw.subscription_id, raw.epoch);
+            if (Array.isArray(raw.revisions)) rememberRevisionBaseline(raw.revisions);
+
+            // Rust sends state(last replay sequence) and then the retained
+            // burst, including a frame whose sequence equals state.sequence.
+            // Keep the burst explicit instead of treating that first replay
+            // frame as an ordinary duplicate of the state baseline.
+            const replayedFrames =
+                typeof raw.replayed_frames === 'number' && Number.isFinite(raw.replayed_frames)
+                    ? Math.max(0, Math.trunc(raw.replayed_frames))
+                    : 0;
+            if (replayedFrames > 0) {
+                replayBursts.set(sub.id, {
+                    targetId: sub.id,
+                    remaining: replayedFrames,
+                    stateSequence: raw.sequence,
+                    stateCursor: raw.cursor,
+                    nextSequence: raw.sequence - replayedFrames + 1
+                });
+            }
+
             // The server holds this registration from here on (see `registered` above).
             registered.add(raw.subscription_id);
             sub.spec.onState?.(raw);
@@ -538,51 +860,49 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
         }
 
         if (raw.type === 'update') {
+            // A replayed update retains its ORIGINAL subscription id. Resolve
+            // it through the active state->replay burst before doing a normal
+            // id lookup; after the burst, normal duplicate/gap rules resume.
+            const replay = replayFor(raw);
+            if (replay !== undefined) {
+                applyUpdate(replay.sub, raw, replay.burst);
+                return;
+            }
+
             const sub = subs.get(raw.subscription_id);
-            const want = expected.get(raw.subscription_id);
-
-            // Gap detection by ARITHMETIC, exactly as the contract intends: a server
-            // that dropped frames must say so, and a client that can count notices
-            // when it did not.
-            if (sub !== undefined && want !== null && want !== undefined && raw.sequence > want) recover(sub);
-
-            expected.set(raw.subscription_id, raw.sequence + 1);
-            cursor = raw.cursor;
-
-            if (sub === undefined) return;
-
-            sub.cursor = raw.cursor;
-            sub.sequence = raw.sequence;
-            sub.spec.onUpdate?.(raw);
-
-            // Acking is optional everywhere else, and an ack on an unpaced
-            // subscription is ignored rather than an error, so this client acks
-            // whenever it was asked to pace and never otherwise.
-            if (sub.spec.pace === 'ack') send({ type: 'ack', subscription_id: sub.id, sequence: raw.sequence });
+            if (sub !== undefined) applyUpdate(sub, raw);
 
             return;
         }
 
         if (raw.type === 'resync_required') {
-            const sub = subs.get(raw.subscription_id);
-            epoch = raw.epoch;
-            cursor = raw.cursor;
+            const deadCursor = raw.reason === 'cursor_expired' || raw.reason === 'epoch_mismatch';
+            // Invalidate the connection cursor even if the named subscription
+            // was released while this response was in flight. A later hello must
+            // never request the position the server just declared dead.
+            if (deadCursor) cursor = null;
 
+            const sub = subs.get(raw.subscription_id);
             if (sub === undefined) return;
 
+            // This frame is the server's recovery authority, including an
+            // epoch_mismatch answer to the hello sent on this connection.
+            negotiatedEpoch = raw.epoch;
+            acceptEpoch(raw.epoch);
+            epoch = raw.epoch;
+            cursor = raw.cursor;
+            // cursor_expired and epoch_mismatch declare the connection-level
+            // resume position dead too. Leaving raw.cursor here would make the
+            // next hello request the same dead position forever.
+            if (deadCursor) cursor = null;
             sub.cursor = raw.cursor;
             sub.spec.onResync?.(raw);
 
             // THE RE-REGISTRATION (T3). The server answers a SUBSCRIBE with this frame
             // when the cursor is dead (`cursor_expired`) or names another epoch, and in
-            // that branch it never registers the subscription at all
-            // (../server/stream/broker.ts:742-762 returns BEFORE `session.subscriptions
-            // .set`). The pane re-reads the resources the frame names — and then, without
-            // this, receives NOTHING EVER AGAIN, because the client still believes it is
-            // subscribed. A fresh registration (no cursor) is the contract's answer: the
-            // server starts that subscription at its own current position. A mid-life
-            // `frames_dropped` resync (an ack timeout, ../server/stream/broker.ts:427)
-            // DOES hold the id, so `reregister` releases it first.
+            // that branch it never registers the subscription at all. A fresh
+            // registration (no cursor) is the contract's answer. A mid-life
+            // `frames_dropped` resync DOES hold the id, so `reregister` releases it first.
             reregister(sub, false);
 
             return;
@@ -638,6 +958,7 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
         }
 
         socket = created;
+        negotiatedEpoch = null;
         armHeartbeatWatch();
 
         created.onopen = () => {
@@ -647,10 +968,16 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
             armHeartbeatWatch();
 
             // `hello` is the ONLY resume input in the contract, and it is honoured
-            // only as the first frame; send it only when there is a position to
-            // resume from, so a first connection starts each subscription fresh.
-            if (epoch !== null && cursor !== null) {
-                send({ type: 'hello', protocol: HARNESS_WS_SUBPROTOCOL, epoch, cursor });
+            // only as the first frame. Once an epoch is known, send the hello even
+            // after a dead cursor was cleared; the omitted cursor makes this a
+            // fresh resume instead of repeatedly requesting the expired position.
+            if (epoch !== null) {
+                send({
+                    type: 'hello',
+                    protocol: HARNESS_WS_SUBPROTOCOL,
+                    epoch,
+                    ...(cursor === null || cursor === '' ? {} : { cursor })
+                });
             }
 
             for (const sub of subs.values()) sendSubscribe(sub);
@@ -727,6 +1054,8 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
 
                     subs.delete(id);
                     expected.delete(id);
+                    clearReplay(id);
+                    subscriptionEpochs.delete(id);
 
                     // T3b: the goodbye goes only when the server actually holds this id,
                     // mirroring `reregister` above. Two corrections to the previous
@@ -781,14 +1110,17 @@ export const createHarnessStream = (options: StreamClientOptions = {}): HarnessS
                 // A clean goodbye: the server closes with 1000, which is how this
                 // connection does not look like a drop in the server's diagnostics.
                 send({ type: 'bye', ...(reason === undefined ? {} : { reason }) });
-                socket?.close(1000, reason ?? 'client bye');
+                socket?.close(HARNESS_WS_CLOSE_CODES.NORMAL, reason ?? 'client bye');
             } else {
-                socket?.close(1000, reason ?? 'client bye');
+                socket?.close(HARNESS_WS_CLOSE_CODES.NORMAL, reason ?? 'client bye');
             }
 
             socket = undefined;
             subs.clear();
             expected.clear();
+            subscriptionEpochs.clear();
+            revisionRecords.clear();
+            clearAllReplays();
             registered.clear();
             setStatus('closed');
         },

@@ -307,6 +307,7 @@ export type DisplaySteerSummary = {
      *  existed, where the fold derives a deterministic occurrence key instead. */
     id?: string;
     at: number;
+    /** Full prompt in the domain projection; REST rows use `promptPreview` + `promptChars`. */
     prompt: string;
     /** Set ONLY when the steer belongs to a nested invocation of this turn. */
     sectionId?: string;
@@ -1202,6 +1203,11 @@ export type TurnSectionPatch = {
  *  `GET views/:id/turns/:tid/blocks/:blockId` still returns the whole thing. */
 export type TurnDisplay = {
     turnId: string;
+    /**
+     * Owning turn revision stamped by the REST display route. The in-process projector does not know
+     * the event-hub counter, so its cold document omits it; `wire-adapters.ts` adds it at the boundary.
+     */
+    revision?: number;
     sections: TurnSection[];
     /** Counters/ids the client needs to keep numbering consistent when it adopts a
      *  partial view: the highest section ordinal and the highest node id sequence
@@ -1222,7 +1228,10 @@ export type TurnDisplay = {
 export type TurnSummary = {
     id: string;
     index: number;
-    /** Verbatim recorded prompt (protocol.ts:121). */
+    /**
+     * Verbatim recorded prompt in the in-process/domain projection. REST turn rows instead carry
+     * `promptPreview` + `promptChars`; `wire-adapters.ts` performs that explicit projection.
+     */
     prompt: string;
     /** Server status, verbatim spelling. */
     status: TurnRecordStatus;

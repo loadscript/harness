@@ -15785,7 +15785,8 @@ const onViewItem = (instance: Instance, sessionId: string, item: ViewStreamItem,
 // rows from coming back. Only the session facts named by the patch move; rows, trees, the
 // paging cursor and the snapshot watermark (which is about DOCUMENTS, see `applyView` N2)
 // all stay exactly as this instance holds them.
-const applyHeaderPatch = (instance: Instance, patch: SessionView): void => {
+// Header patches come from the render store, whose SessionView also names `actions`.
+const applyHeaderPatch = (instance: Instance, patch: RenderSessionView): void => {
     // Same routing guards as a document: a deleted session and a late answer for another
     // one are authoritative for nothing.
     if (deletedSessions.has(patch.id) || instance.sessionId !== patch.id) return;

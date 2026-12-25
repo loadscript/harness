@@ -118,6 +118,22 @@ export type {
     TurnSummary
 } from '../shared/turn-display';
 
+// Canonical Rust-backed REST and `harness.v1` surfaces. Local domain names above intentionally win
+// over same-named star exports; the explicit aliases below keep both projections reachable without
+// breaking existing server imports.
+export * from '../shared/harness-api';
+export * from '../shared/harness-stream';
+export type {
+    ContextBlock as WireContextBlock,
+    CreateHarnessRequest as WireCreateHarnessRequest,
+    DeleteHarnessResult as WireDeleteHarnessResult,
+    ModelIndex as WireModelIndex,
+    TurnDisplay as WireTurnDisplay,
+    TurnSummary as WireTurnSummary,
+    UpdateHarnessRequest as WireUpdateHarnessRequest,
+} from '../shared/harness-api';
+export type { TurnDisplayOp as WireTurnDisplayOp } from '../shared/harness-stream';
+
 export type SessionStatus = 'idle' | 'running' | 'error';
 
 // One task submitted to a session, as the server recorded it.

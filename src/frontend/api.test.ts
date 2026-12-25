@@ -1086,6 +1086,7 @@ describe('loadBootstrap', () => {
         expect(page).toEqual({
             items: [tool, tool],
             nextCursor: null,
+            observedAt: 1_700_000_000_000,
             revision: 9,
             limit: HARNESS_PAGE_LIMIT.default
         });
@@ -1692,6 +1693,7 @@ describe('task queue (R4)', () => {
         expect(read).toEqual({
             items: page.items,
             nextCursor: null,
+            observedAt: 1_700_000_000_000,
             revision: 9,
             limit: HARNESS_PAGE_LIMIT.default
         });

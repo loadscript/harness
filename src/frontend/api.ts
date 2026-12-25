@@ -1,12 +1,12 @@
 // The browser client for the harness control plane — CANONICAL CONTRACT ONLY (T14).
 //
 // One root, one vocabulary: every request this module makes is built from
-// `HARNESS_ROUTES` (../shared/harness-api.ts, generated from
-// src/server/harness.swagger.yaml) against `HARNESS_API_ROOT` = `/v1/harness`.
+// `HARNESS_ROUTES` (@loadscript/harness/shared/harness-api, generated from the
+// Rust contract manifest) against `HARNESS_API_ROOT` = `/v1/harness`.
 // The legacy `/api` mount, the `/views` mirror, and the `text/event-stream`
-// observer are GONE from this file: the UI has no backward compatibility to
-// carry, and realtime lives in ./stream.ts (the `harness.v1` WebSocket), so the
-// SSE parsers have no caller left.
+// observer are GONE from this file: realtime lives in ./stream.ts (the
+// `harness.v1` WebSocket). The regenerate/sample preview SSE clients are the
+// exception and are implemented by ./sse.ts below.
 //
 // WHY THE SHAPE OF EVERY FUNCTION HERE IS "SMALL + NAMED":
 // the payload rule of the contract is that a client never receives a document it
@@ -63,8 +63,28 @@
 // source 4 on purpose: an operator-built bundle with a baked-in `VITE_HARNESS_API`
 // must still be re-pointable from the UI without a rebuild.
 
-import { HARNESS_API_ROOT, HARNESS_EPOCH_HEADER, HARNESS_PAGE_LIMIT, HARNESS_REVISION_HEADER, HARNESS_ROUTES } from '../shared/harness-api';
+import {
+    HARNESS_API_ROOT,
+    HARNESS_EPOCH_HEADER,
+    HARNESS_PAGE_LIMIT,
+    HARNESS_REVISION_HEADER,
+    HARNESS_ROUTES
+} from '@loadscript/harness/shared/harness-api';
 import { isTrustedRuntimeOrigin } from '../shared';
+import {
+    pageOf as adaptHarnessPage,
+    turnDisplayWithRevision
+} from '@loadscript/harness/shared/wire-adapters';
+import type { HarnessPage, WirePage } from '@loadscript/harness/shared/wire-adapters';
+import {
+    consumeHarnessSse,
+    isHarnessAbortError
+} from './sse';
+import type {
+    HarnessSseConsumeOptions,
+    HarnessSseConsumption
+} from './sse';
+import { projectDisplay } from './display-project';
 import { providerTimeoutsOf } from './provider-diagnostics';
 import type { ProviderTimeouts } from './provider-diagnostics';
 // The browser's own rank vocabulary. Only the roster/authority-map rule is needed at this
@@ -77,6 +97,11 @@ import { rosterRanksOf, statedPrefixesOf } from './contract';
 import { STATIC_API_CANDIDATES, isStaticPagesHost } from './deployment';
 import type {
     ActionChoiceInput,
+    AgentRank,
+    HarnessPrefixTurn,
+    HarnessUsage,
+    AnswerActionRequest,
+    AnswerActionResult,
     AgentProfile,
     AgentProfileResponse,
     AgentSummary,
@@ -100,6 +125,7 @@ import type {
     DeleteThreadResult,
     GlobalConfigDocument,
     GlobalConfigUpdateRequest,
+    GlobalToolExecutionRequest,
     HarnessCard,
     HarnessCardPage,
     HarnessDefinition,
@@ -109,7 +135,7 @@ import type {
     HealthResponse,
     ModelDiscoveryRequest,
     ModelIndex,
-    PageMeta,
+    PatchHarnessToolRequest,
     PendingActionListResponse,
     PluginDetailResponse,
     PluginSettingsUpdate,
@@ -121,6 +147,8 @@ import type {
     // T6/R2-R4: the record store reads (the live tasks + records panels).
     RecordsDeltaResponse,
     RecordsSnapshotResponse,
+    RegenerateStreamFrame,
+    RegenerateThreadMessageRequest,
     ResetSessionResult,
     RunnerSettingsInput,
     SessionAgentBinding,
@@ -137,12 +165,25 @@ import type {
     SessionToolRegistrationResponse,
     SessionToolResponse,
     SessionToolSourceResponse,
+    SessionToolExecutionRequest,
     SessionUsageResponse,
+    SampleStreamFrame,
+    SampleThreadAnswer,
+    SampleThreadRequest,
+    SampleThreadResponse,
     // U6: the ONE member's effective preset-history band (the read the session dialog seeds
     // the preset-turns editor from), and the closed turn shape it carries.
     SessionPrefixTurnsResponse,
     SubmitTaskRequest,
     TaskReceipt,
+    TurnBlockDetailResponse,
+    TurnDisplayResponse,
+    TurnEventPage,
+    TurnEventRow,
+    TurnResource,
+    TurnResponse,
+    TurnStepDetailResponse,
+    TurnSummaryPage,
     ThreadResource,
     ThreadResponse,
     ThreadSummary,
@@ -150,7 +191,6 @@ import type {
     ToolCallResult,
     ToolDetail,
     ToolDetailResponse,
-    ToolSettingsUpdate,
     ToolSummary,
     ToolSummaryPage,
     TranscriptDocumentResponse,
@@ -160,6 +200,7 @@ import type {
     TranscriptWriteReceipt,
     UpdateAgentRequest,
     UpdateHarnessRequest,
+    UpdateSessionAgentInstructionRequest,
     UpdateSessionAgentRequest,
     UpdateSessionRequest,
     UpdateSessionToolRequest,
@@ -167,8 +208,7 @@ import type {
     // T7: the context segment's one writable field, and the receipt that write answers with.
     PatchTurnBlockRequest,
     TurnBlockWriteReceipt
-} from '../shared/harness-api';
-import type { AgentRank, HarnessEvent, HarnessPrefixTurn, HarnessUsage } from '../types';
+} from '@loadscript/harness/shared/harness-api';
 // The display subtree uses the GENERATED aliases in ../shared/harness-api (they ARE
 // ../shared/turn-display.ts's models). Naming them here is what makes this module's
 // returns "the wire contract", and ./display-project.ts is the single place that
@@ -180,7 +220,8 @@ import type {
     TurnDisplay,
     TurnStepDetail,
     TurnSummary
-} from '../shared/harness-api';
+} from '@loadscript/harness/shared/harness-api';
+import type { TurnDisplay as DomainTurnDisplay } from '@loadscript/harness/shared/turn-display';
 
 // ---------------------------------------------------------------------------
 // The boot document the shell renders
@@ -757,6 +798,8 @@ export type PageQuery = {
     group?: string;
     harness?: string;
     availability?: string;
+    /** Recorded-event `type` filter accepted by the turn events route. */
+    type?: string;
 };
 
 export const pageParams = (query: PageQuery = {}): string => {
@@ -785,6 +828,7 @@ export const pageParams = (query: PageQuery = {}): string => {
     if (query.group !== undefined) params.set('group', query.group);
     if (query.harness !== undefined) params.set('harness', query.harness);
     if (query.availability !== undefined) params.set('availability', query.availability);
+    if (query.type !== undefined) params.set('type', query.type);
 
     // `?` only when there is something to send: the root and health reads carry
     // no query, and an empty `?` would be a different cache key for no reason.
@@ -796,15 +840,23 @@ export const pageParams = (query: PageQuery = {}): string => {
 // One page boundary a client can hand back to `pageParams`: the items plus the
 // cursor to continue from (`null` = end of collection) and the collection
 // revision the page was assembled at, which is the figure a stream frame is
-// compared against within one epoch.
-export type Page<T> = { items: T[]; nextCursor: string | null; revision: number; limit: number };
+// compared against within one epoch. `observedAt` is optional for compatibility
+// with hand-built pages; every Rust response is adapted with its observation time.
+export type Page<T> = Omit<HarnessPage<T>, 'observedAt'> & { observedAt?: number };
 
-const pageOf = <T>(body: PageMeta & { items: T[] }): Page<T> => ({
-    items: Array.isArray(body.items) ? body.items : [],
-    nextCursor: body.next_cursor ?? null,
-    revision: body.revision,
-    limit: body.limit
-});
+// The canonical adapter owns `next_cursor`/`observed_at` translation. Keep the
+// local name as a thin typed facade so every collection uses the same boundary.
+const pageOf = <T>(body: WirePage<T>): Page<T> => {
+    const page = adaptHarnessPage(body);
+
+    // Keep the old defensive boundary for proxies: malformed rows become an
+    // empty page and a missing cursor means the collection is exhausted.
+    return {
+        ...page,
+        items: Array.isArray(body.items) ? body.items : [],
+        nextCursor: page.nextCursor ?? null
+    };
+};
 
 // ---------------------------------------------------------------------------
 // Static-host failover
@@ -1031,6 +1083,7 @@ export const listAllTools = async (query: PageQuery = {}): Promise<Page<ToolSumm
 
     let cursor: string | null | undefined;
     let revision = 0;
+    let observedAt: number | undefined;
     // `number`, not the literal 100: the figure the collector reports back is the LAST
     // page's declared limit, which is whatever that page said.
     let limit: number = CATALOGUE_PAGE_SIZE;
@@ -1045,10 +1098,11 @@ export const listAllTools = async (query: PageQuery = {}): Promise<Page<ToolSumm
         items.push(...page.items);
         revision = page.revision;
         limit = page.limit;
+        observedAt = page.observedAt;
 
         const next = page.nextCursor;
         if (next === null || next === undefined || next.length === 0) {
-            return { items, nextCursor: null, revision, limit };
+            return { items, nextCursor: null, revision, limit, ...(observedAt === undefined ? {} : { observedAt }) };
         }
 
         // A cursor naming a page already collected from is a broken server, not more data.
@@ -1057,7 +1111,7 @@ export const listAllTools = async (query: PageQuery = {}): Promise<Page<ToolSumm
         cursor = next;
     }
 
-    return { items, nextCursor: null, revision, limit };
+    return { items, nextCursor: null, revision, limit, ...(observedAt === undefined ? {} : { observedAt }) };
 };
 
 export const getTool = (name: string): Promise<ToolDetail> =>
@@ -1076,7 +1130,7 @@ export const getTool = (name: string): Promise<ToolDetail> =>
 export const updateToolEnabled = (name: string, enabled: boolean): Promise<ToolDetail> =>
     request<ToolDetailResponse>(HARNESS_ROUTES.toolsByToolId(encodeURIComponent(name)), {
         method: 'PATCH',
-        body: JSON.stringify({ enabled } satisfies ToolSettingsUpdate)
+        body: JSON.stringify({ enabled } satisfies PatchHarnessToolRequest)
     }).then((body) => body.tool);
 
 // `POST /tools/{id}/executions` — the manual playground call. Both outcomes are a
@@ -1084,7 +1138,7 @@ export const updateToolEnabled = (name: string, enabled: boolean): Promise<ToolD
 export const executeGlobalTool = (name: string, parameters?: unknown): Promise<ToolCallResult> =>
     request<ToolCallResult>(HARNESS_ROUTES.toolsByToolIdExecutions(encodeURIComponent(name)), {
         method: 'POST',
-        body: JSON.stringify({ parameters })
+        body: JSON.stringify({ parameters } satisfies GlobalToolExecutionRequest)
     });
 
 // `POST /sessions/{id}/tools/{id}/executions` — the same untyped argument value
@@ -1100,7 +1154,10 @@ export const executeSessionTool = (
             encodeURIComponent(sessionId),
             encodeURIComponent(name)
         ),
-        { method: 'POST', body: JSON.stringify({ parameters }) }
+        {
+            method: 'POST',
+            body: JSON.stringify({ parameters } satisfies SessionToolExecutionRequest)
+        }
     );
 
 // Kept for the tool runner (./ui/tools.ts): a session id selects the session
@@ -1352,12 +1409,15 @@ export const answerAction = async (
     requestId: string,
     choice: ActionChoiceInput
 ): Promise<boolean> => {
-    const body = await request<{ ok: boolean }>(
+    const body = await request<AnswerActionResult>(
         HARNESS_ROUTES.sessionsBySessionIdActionsByRequestIdAnswer(
             encodeURIComponent(sessionId),
             encodeURIComponent(requestId)
         ),
-        { method: 'POST', body: JSON.stringify({ choice }) }
+        {
+            method: 'POST',
+            body: JSON.stringify({ choice } satisfies AnswerActionRequest)
+        }
     );
 
     if (body.ok !== true) throw new Error('The harness server did not accept the answer.');
@@ -1373,6 +1433,13 @@ export const answerAction = async (
 // comes from the frozen definition plus the roster budget, so it is already bounded.
 export const listSessionAgents = (id: string): Promise<SessionAgentListResponse> =>
     request<SessionAgentListResponse>(HARNESS_ROUTES.sessionsBySessionIdAgents(encodeURIComponent(id)));
+
+// `GET .../agents/{id}` — one roster binding, including its inherited model and
+// instruction provenance. The roster list remains the bounded collection read.
+export const getSessionAgent = (id: string, agentId: string): Promise<SessionAgentBinding> =>
+    request<SessionAgentResponse>(
+        HARNESS_ROUTES.sessionsBySessionIdAgentsByAgentId(encodeURIComponent(id), encodeURIComponent(agentId))
+    ).then((body) => body.agent);
 
 export const createSessionAgent = (id: string, input: CreateSessionAgentRequest): Promise<SessionAgentBinding> =>
     request<SessionAgentResponse>(HARNESS_ROUTES.sessionsBySessionIdAgents(encodeURIComponent(id)), {
@@ -1404,6 +1471,22 @@ export const getSessionAgentInstruction = (id: string, agentId: string): Promise
             encodeURIComponent(id),
             encodeURIComponent(agentId)
         )
+    );
+
+// `PATCH .../agents/{id}/instruction` — replace the complete session override,
+// or restore the inherited text with `null`. The canonical DTO exists even
+// though the generated operation metadata currently omits its request name.
+export const updateSessionAgentInstruction = (
+    id: string,
+    agentId: string,
+    input: UpdateSessionAgentInstructionRequest
+): Promise<SessionInstructionTextResponse> =>
+    request<SessionInstructionTextResponse>(
+        HARNESS_ROUTES.sessionsBySessionIdAgentsByAgentIdInstruction(
+            encodeURIComponent(id),
+            encodeURIComponent(agentId)
+        ),
+        { method: 'PATCH', body: JSON.stringify(input) }
     );
 
 // `GET .../agents/{id}/prefix` — the ordered PRESET HISTORY one member actually seeds
@@ -1481,24 +1564,78 @@ export const getSessionToolSource = (id: string, name: string): Promise<SessionT
 // first for a tail-following client, which is what a session open asks for; the
 // cursor then walks OLDER rows, which is what "load older" is.
 export const listTurns = (id: string, query: PageQuery = {}): Promise<Page<TurnSummary>> =>
-    request<PageMeta & { items: TurnSummary[] }>(
+    request<TurnSummaryPage>(
         `${HARNESS_ROUTES.sessionsBySessionIdTurns(encodeURIComponent(id))}${pageParams(query)}`
     ).then(pageOf);
 
 // `GET /sessions/{id}/turns/{turnId}` — the durable record as metadata + COUNTS,
 // including the VERBATIM prompt (rows carry a preview). One identified read.
-export const getTurn = (id: string, turnId: string): Promise<TurnSummary & { prompt?: string }> =>
-    request<{ turn: TurnSummary & { prompt?: string } }>(
+export const getTurn = (id: string, turnId: string): Promise<TurnResource & { updatedAt: number }> =>
+    request<TurnResponse>(
         HARNESS_ROUTES.sessionsBySessionIdTurnsByTurnId(encodeURIComponent(id), encodeURIComponent(turnId))
-    ).then((body) => body.turn);
+    ).then((body) => {
+        const turn = body.turn as TurnResource & { updatedAt?: number };
 
-// `GET .../turns/{turnId}/display` — ONE turn's compiled display tree. The rule
-// this route exists for: a page of rows never carries trees, and a tree is fetched
-// only for a turn the reader is actually looking at.
-export const getTurnDisplay = (id: string, turnId: string): Promise<TurnDisplay> =>
-    request<{ display: TurnDisplay }>(
+        // Rust stamps `updated_at`; older in-process fixtures may already carry
+        // the domain `updatedAt`. Preserve that equivalent spelling as a fallback.
+        return { ...turn, updatedAt: turn.updated_at ?? turn.updatedAt ?? 0 };
+    });
+
+// `GET .../turns/{turnId}/display` — ONE turn's compiled display tree. The
+// resource read is header-aware: the header revision wins when present, while
+// the body revision remains the fallback for proxies that do not stamp it.
+export const getTurnDisplayResource = async (
+    id: string,
+    turnId: string
+): Promise<ResourceRead<TurnDisplay>> => {
+    const read = await requestResource<TurnDisplayResponse>(
         HARNESS_ROUTES.sessionsBySessionIdTurnsByTurnIdDisplay(encodeURIComponent(id), encodeURIComponent(turnId))
-    ).then((body) => body.display);
+    );
+    const revision = read.revision ?? read.data.display.revision;
+
+    const display =
+        revision === undefined
+            ? read.data.display
+            : (turnDisplayWithRevision(
+                  read.data.display as unknown as DomainTurnDisplay,
+                  revision
+              ) as unknown as TurnDisplay);
+
+    return {
+        data: display,
+        ...(read.epoch === undefined ? {} : { epoch: read.epoch }),
+        ...(revision === undefined ? {} : { revision })
+    };
+};
+
+// The legacy display facade keeps the wire-shaped tree used by ./view-api.ts.
+// Epoch is stamped alongside revision so the next chat wrapper can reconcile a
+// seed without losing the transport identity.
+export const getTurnDisplay = async (
+    id: string,
+    turnId: string
+): Promise<TurnDisplay & { epoch?: string }> => {
+    const read = await getTurnDisplayResource(id, turnId);
+
+    return { ...read.data, ...(read.epoch === undefined ? {} : { epoch: read.epoch }) };
+};
+
+// Domain/render-model counterpart for the chat stream fold. `projectDisplay`
+// performs the wire-record -> discriminated-union narrowing; revision and epoch
+// are then restored from the explicit resource read rather than inferred.
+export const getTurnDisplayDomain = async (
+    id: string,
+    turnId: string
+): Promise<DomainTurnDisplay & { epoch?: string }> => {
+    const read = await getTurnDisplayResource(id, turnId);
+    const display = projectDisplay(read.data) as DomainTurnDisplay;
+
+    return {
+        ...display,
+        ...(read.revision === undefined ? {} : { revision: read.revision }),
+        ...(read.epoch === undefined ? {} : { epoch: read.epoch })
+    };
+};
 
 // `GET .../turns/{turnId}/events` — verbatim recorded events, paired with their
 // recorded times, paged. Opt-in (raw transcript/export surfaces only).
@@ -1506,15 +1643,15 @@ export const listTurnEvents = (
     id: string,
     turnId: string,
     query: PageQuery = {}
-): Promise<Page<{ index: number; at?: number; event: HarnessEvent }> & { totalEvents: number; partial: boolean }> =>
-    request<PageMeta & { turn_id: string; total_events: number; partial: boolean; items: { index: number; at?: number; event: HarnessEvent }[] }>(
+): Promise<Page<TurnEventRow> & { totalEvents: number; partial: boolean }> =>
+    request<TurnEventPage>(
         `${HARNESS_ROUTES.sessionsBySessionIdTurnsByTurnIdEvents(encodeURIComponent(id), encodeURIComponent(turnId))}${pageParams(query)}`
     ).then((body) => ({ ...pageOf(body), totalEvents: body.total_events, partial: body.partial }));
 
 // `GET .../turns/{t}/steps/{s}` — the recorded OPENING event and recorded RESULT of
 // one step, verbatim, as one pair. Reached by one click and nothing else.
 export const getStepDetail = (id: string, turnId: string, stepId: string): Promise<TurnStepDetail> =>
-    request<{ detail: TurnStepDetail }>(
+    request<TurnStepDetailResponse>(
         HARNESS_ROUTES.sessionsBySessionIdTurnsByTurnIdStepsByStepId(
             encodeURIComponent(id),
             encodeURIComponent(turnId),
@@ -1525,7 +1662,7 @@ export const getStepDetail = (id: string, turnId: string, stepId: string): Promi
 // `GET .../turns/{t}/blocks/{b}` — one context segment answered with its recorded
 // bytes. This is the only way a segment's text reaches the browser.
 export const getBlockDetail = (id: string, turnId: string, blockId: string): Promise<TurnBlockDetail> =>
-    request<{ block: TurnBlockDetail }>(
+    request<TurnBlockDetailResponse>(
         HARNESS_ROUTES.sessionsBySessionIdTurnsByTurnIdBlocksByBlockId(
             encodeURIComponent(id),
             encodeURIComponent(turnId),
@@ -1547,23 +1684,30 @@ export const getBlockDetail = (id: string, turnId: string, blockId: string): Pro
 // carries the SEGMENT's figure (../server/api.ts `contextSegmentIncludedOf`), so a round whose
 // request alone was switched off repaints opaque — see ../shared/turn-display.ts
 // `ContextBlock.included` for the two granularities.
-export const patchBlockInclusion = (
+export const patchTurnBlock = (
     id: string,
     turnId: string,
     blockId: string,
-    included: boolean
-): Promise<TurnBlockWriteReceipt> => {
-    const body: PatchTurnBlockRequest = { included };
-
-    return request<TurnBlockWriteReceipt>(
+    patch: PatchTurnBlockRequest
+): Promise<TurnBlockWriteReceipt> =>
+    // Rust's canonical PATCH response is the bare receipt, not an envelope.
+    request<TurnBlockWriteReceipt>(
         HARNESS_ROUTES.sessionsBySessionIdTurnsByTurnIdBlocksByBlockId(
             encodeURIComponent(id),
             encodeURIComponent(turnId),
             encodeURIComponent(blockId)
         ),
-        { method: 'PATCH', body: JSON.stringify(body) }
+        { method: 'PATCH', body: JSON.stringify(patch) }
     );
-};
+
+// Preserve the original inclusion-only helper as a wrapper over the generic
+// two-axis block write (included + reasoningIncluded).
+export const patchBlockInclusion = (
+    id: string,
+    turnId: string,
+    blockId: string,
+    included: boolean
+): Promise<TurnBlockWriteReceipt> => patchTurnBlock(id, turnId, blockId, { included });
 
 // `GET .../turns/{t}/attachments/{a}` — ONE attachment's bytes, on demand. Rows and
 // trees carry descriptors (identity, marker, size, `has_bytes`) only.
@@ -1701,6 +1845,176 @@ export const putTranscriptDocument = (
         ),
         { method: 'PUT', body: JSON.stringify(body) }
     );
+};
+
+// ---------------------------------------------------------------------------
+// Regenerate + sample previews (Rust SSE/JSON contracts)
+// ---------------------------------------------------------------------------
+
+/** Options shared by the two SSE preview clients. `fetch` is an optional transport seam for hosts and tests. */
+export type HarnessPreviewTransport = {
+    signal?: AbortSignal;
+    fetch?: typeof fetch;
+};
+
+// Open one POST/SSE response through the same root, JSON markers, and error
+// envelope as every other harness request. An abort before headers is a normal
+// cancellation result, not an unreachable-server failure.
+const openPreviewStream = async (
+    route: string,
+    body: unknown,
+    options: HarnessPreviewTransport
+): Promise<Response | undefined> => {
+    const fetcher = options.fetch ?? globalThis.fetch;
+    let response: Response;
+
+    try {
+        response = await fetcher(url(route), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'text/event-stream',
+                'X-Harness-Client': 'ui'
+            },
+            body: JSON.stringify(body),
+            ...(options.signal === undefined ? {} : { signal: options.signal })
+        });
+    } catch (error) {
+        if (options.signal?.aborted === true || isHarnessAbortError(error)) return undefined;
+        throw new Error(`The harness server is unreachable: ${messageOf(error)}`);
+    }
+
+    if (!response.ok) throw new Error(await readError(response));
+
+    return response;
+};
+
+/** The public regenerate result; abort retains partial text and revision zero. */
+export type HarnessRegenerationResult = {
+    content: string;
+    aborted: boolean;
+    revision: number;
+    reasoning?: string;
+    model?: string;
+    usage?: HarnessUsage;
+    epoch?: string;
+};
+
+export type HarnessRegenerationOptions = HarnessSseConsumeOptions<RegenerateStreamFrame> & HarnessPreviewTransport;
+
+// `POST .../threads/{thread_id}/regenerate` — replace one durable assistant
+// entry. The body uses the canonical `message_id`/`model` DTO directly; no
+// chat-local path or projected transcript index is required.
+export const regenerateThreadMessage = async (
+    id: string,
+    threadId: string,
+    input: RegenerateThreadMessageRequest,
+    options: HarnessRegenerationOptions = {}
+): Promise<HarnessRegenerationResult> => {
+    const body: RegenerateThreadMessageRequest = {
+        message_id: input.message_id,
+        // An empty override means inherit, matching the existing chat caller;
+        // other values are sent verbatim for Rust's own validation.
+        ...(input.model === undefined || input.model.length === 0 ? {} : { model: input.model })
+    };
+    const response = await openPreviewStream(
+        HARNESS_ROUTES.sessionsBySessionIdThreadsByThreadIdRegenerate(
+            encodeURIComponent(id),
+            encodeURIComponent(threadId)
+        ),
+        body,
+        options
+    );
+
+    if (response === undefined) return { content: '', aborted: true, revision: 0 };
+
+    const consumed: HarnessSseConsumption<RegenerateStreamFrame> = await consumeHarnessSse<RegenerateStreamFrame>(
+        response,
+        options
+    );
+    const metadata = consumed.epoch === undefined ? {} : { epoch: consumed.epoch };
+
+    if (consumed.aborted) return { content: consumed.content, aborted: true, revision: 0, ...metadata };
+
+    const frame = consumed.frame;
+    if (frame === undefined) throw new Error('The regenerate stream ended without a terminal frame.');
+
+    const message = frame.message;
+
+    return {
+        content: typeof message?.content === 'string' ? message.content : consumed.content,
+        aborted: false,
+        revision: frame.revision ?? consumed.revision ?? 0,
+        ...(typeof message?.reasoning === 'string' ? { reasoning: message.reasoning } : {}),
+        ...(typeof message?.model === 'string' ? { model: message.model } : {}),
+        ...(message?.usage === undefined ? {} : { usage: message.usage }),
+        ...metadata
+    };
+};
+
+/** Non-writing JSON sample preview. */
+export const sampleThread = (
+    id: string,
+    input: SampleThreadRequest,
+    signal?: AbortSignal
+): Promise<SampleThreadResponse> =>
+    request<SampleThreadResponse>(HARNESS_ROUTES.sessionsBySessionIdSample(encodeURIComponent(id)), {
+        method: 'POST',
+        body: JSON.stringify(input),
+        ...(signal === undefined ? {} : { signal })
+    });
+
+/** The sample-stream result carries the canonical done message, or partial text on abort. */
+export type HarnessSampleStreamResult = {
+    session_id: string;
+    thread_id: string;
+    message?: SampleThreadAnswer;
+    content: string;
+    aborted: boolean;
+    epoch?: string;
+    revision?: number;
+};
+
+export type HarnessSampleStreamOptions = HarnessSseConsumeOptions<SampleStreamFrame> & HarnessPreviewTransport;
+
+// `POST .../sessions/{id}/sample/stream` — the same sample assembly as the JSON
+// route, delivered as delta/reset/done/error SSE frames without a write.
+export const sampleThreadStream = async (
+    id: string,
+    input: SampleThreadRequest,
+    options: HarnessSampleStreamOptions = {}
+): Promise<HarnessSampleStreamResult> => {
+    const response = await openPreviewStream(
+        HARNESS_ROUTES.sessionsBySessionIdSampleStream(encodeURIComponent(id)),
+        input,
+        options
+    );
+
+    if (response === undefined) {
+        return { session_id: id, thread_id: input.thread_id, content: '', aborted: true };
+    }
+
+    const consumed = await consumeHarnessSse<SampleStreamFrame>(response, options);
+    const metadata = {
+        ...(consumed.epoch === undefined ? {} : { epoch: consumed.epoch }),
+        ...(consumed.revision === undefined ? {} : { revision: consumed.revision })
+    };
+
+    if (consumed.aborted) {
+        return { session_id: id, thread_id: input.thread_id, content: consumed.content, aborted: true, ...metadata };
+    }
+
+    const frame = consumed.frame;
+    if (frame === undefined) throw new Error('The sample stream ended without a terminal frame.');
+
+    return {
+        session_id: frame.session_id,
+        thread_id: frame.thread_id,
+        message: frame.message,
+        content: typeof frame.message?.content === 'string' ? frame.message.content : consumed.content,
+        aborted: false,
+        ...metadata
+    };
 };
 
 // ---------------------------------------------------------------------------

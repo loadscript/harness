@@ -38,6 +38,10 @@ describe('frontend barrel', () => {
         expect(typeof client.sanitizePanels).toBe('function');
         expect(typeof client.agentsFromDescriptors).toBe('function');
         expect(typeof client.markdownFragment).toBe('function');
+        expect(typeof client.createHarnessStream).toBe('function');
+        expect(typeof client.regenerateThreadMessage).toBe('function');
+        expect(typeof client.sampleThreadStream).toBe('function');
+        expect(typeof client.getTurnDisplayDomain).toBe('function');
         // No shell export: the barrel must not re-export the DOM-booting entry.
         expect(Object.keys(client)).not.toContain('default');
         expect(Object.keys(client)).not.toContain('mount');

@@ -1,7 +1,7 @@
 {
     "name": "@loadscript/harness",
     "version": "1.0.2",
-    "description": "Reusable browser client for the underload harness server.",
+    "description": "Reusable browser client and Rust-backed contracts for the harness control plane.",
     "type": "module",
     "main": "./src/index.ts",
     "module": "./src/index.ts",
@@ -19,14 +19,40 @@
             "types": "./src/frontend/*.ts",
             "default": "./src/frontend/*.ts"
         },
+        "./shared": {
+            "types": "./src/shared/index.ts",
+            "default": "./src/shared/index.ts"
+        },
+        "./shared/*": {
+            "types": "./src/shared/*.ts",
+            "default": "./src/shared/*.ts"
+        },
+        "./server": {
+            "types": "./src/server/index.ts",
+            "default": "./src/server/index.ts"
+        },
+        "./server/*": {
+            "types": "./src/server/*.ts",
+            "default": "./src/server/*.ts"
+        },
+        "./types": {
+            "types": "./src/types/index.ts",
+            "default": "./src/types/index.ts"
+        },
+        "./types/*": {
+            "types": "./src/types/*.ts",
+            "default": "./src/types/*.ts"
+        },
         "./package.json": "./package.json"
     },
     "files": [
         "src",
+        "scripts",
         "!src/**/*.test.ts",
         "!src/**/*.test.tsx",
         "!src/**/*.spec.ts",
         "!src/**/*.spec.tsx",
+        "!scripts/**/*.test.ts",
         "!src/**/__snapshots__/**",
         "!src/frontend/dist/**",
         "!src/**/node_modules/**",
@@ -56,12 +82,16 @@
         "preview:frontend": "vite preview --config src/frontend/vite.config.ts",
         "test": "vitest run --config src/frontend/vitest.config.ts",
         "test:frontend": "vitest run --config src/frontend/vitest.config.ts",
+        "test:contract": "vitest run --config vitest.config.ts",
+        "contract:generate": "vite-node scripts/generate-harness-contract.ts",
+        "contract:check": "vite-node scripts/generate-harness-contract.ts --check",
         "typecheck": "tsc --noEmit",
         "release": "vite-node ../../../scripts/publish-safe.ts"
     },
     "author": "NQQT",
     "license": "ISC",
     "dependencies": {
+        "@presource/core": "*",
         "@rightless/icons": "*",
         "dompurify": "^3.4.15",
         "highlight.js": "11.12.0",

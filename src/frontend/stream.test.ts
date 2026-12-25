@@ -6,7 +6,7 @@
 // The contract facts under test (../shared/harness-stream.ts + the spec's
 // `x-websocket` section):
 //   - one connection, subprotocol `harness.v1`, at `${canonicalRoot}/stream`;
-//   - `hello` is the ONLY resume input and is sent only when there is a position;
+//   - `hello` is the ONLY resume input and carries the epoch plus any valid cursor;
 //   - `subscribe` per scope carries exactly that scope's ids;
 //   - a `sequence` gap is a client-detected loss -> unsubscribe + re-subscribe with
 //     the last cursor, and the pane is told (`frames_dropped`);
@@ -508,5 +508,480 @@ describe('harness stream client', () => {
         client.refresh();
         client.refresh();
         expect(probes).toHaveLength(5);
+    });
+
+    it('keeps one socket for scoped subscriptions and sends cursors/filters in the canonical vocabulary', () => {
+        const probe = createProbe();
+        let dials = 0;
+        const client = createHarnessStream({
+            socketFactory: () => {
+                dials += 1;
+                return probe;
+            }
+        });
+
+        client.connect();
+        client.subscribe({ scope: 'global', cursor: 'global-cursor' });
+        client.subscribe({
+            scope: 'turn',
+            sessionId: 's1',
+            turnId: 'u1',
+            filters: { sections: false, context: true }
+        });
+        probe.onopen?.();
+        probe.deliver(WELCOME());
+
+        expect(dials).toBe(1);
+        expect(framesOf(probe)).toEqual([
+            {
+                type: 'subscribe',
+                subscription_id: 's1',
+                scope: 'global',
+                pace: 'ordered',
+                cursor: 'global-cursor'
+            },
+            {
+                type: 'subscribe',
+                subscription_id: 's2',
+                scope: 'turn',
+                session_id: 's1',
+                turn_id: 'u1',
+                filters: { sections: false, context: true },
+                pace: 'ordered'
+            }
+        ]);
+    });
+
+    it('reports an unaddressable turn scope instead of silently subscribing to the session', () => {
+        const probe = createProbe();
+        const errors: string[] = [];
+        const client = createHarnessStream({ socketFactory: () => probe });
+
+        client.connect();
+        client.subscribe({
+            scope: 'turn',
+            sessionId: 's1',
+            onError: (error) => errors.push(error.code)
+        });
+        probe.onopen?.();
+        probe.deliver(WELCOME());
+
+        expect(errors).toEqual(['unknown_resource']);
+        expect(framesOf(probe)).toEqual([]);
+    });
+
+    it('withholds a missing sequence and consumes the resumed replay in wire order', () => {
+        const probe = createProbe();
+        const updates: number[] = [];
+        const resyncs: string[] = [];
+        const client = createHarnessStream({ socketFactory: () => probe });
+        const sub = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            onUpdate: (frame) => updates.push(frame.sequence),
+            onResync: (frame) => resyncs.push(frame.reason)
+        });
+
+        probe.onopen?.();
+        probe.deliver(WELCOME());
+        const state = (sequence: number, cursor: string, replayedFrames?: number): void =>
+            probe.deliver({
+                type: 'subscription_state',
+                subscription_id: sub.id,
+                scope: 'session',
+                epoch: 'e1',
+                sequence,
+                cursor,
+                ...(replayedFrames === undefined ? {} : { replayed_frames: replayedFrames }),
+                revisions: [],
+                publishes: ['session.updated']
+            });
+        const update = (sequence: number): void =>
+            probe.deliver({
+                type: 'update',
+                subscription_id: sub.id,
+                sequence,
+                cursor: `c${sequence}`,
+                kind: 'session.updated',
+                at: 1,
+                session: { id: 's1', revision: sequence }
+            });
+
+        state(1, 'c1');
+        update(4);
+
+        // Sequence 4 revealed the gap and is not applied. The recovery subscribe
+        // resumes from c1, the last sequence actually applied.
+        expect(updates).toEqual([]);
+        expect(resyncs).toEqual(['frames_dropped']);
+        expect(framesOf(probe).slice(-2)).toEqual([
+            { type: 'unsubscribe', subscription_id: sub.id },
+            {
+                type: 'subscribe',
+                subscription_id: sub.id,
+                scope: 'session',
+                session_id: 's1',
+                pace: 'ordered',
+                cursor: 'c1'
+            }
+        ]);
+
+        // The same gap-revealing frame outside a valid replay is still withheld;
+        // resetting expected to null must not make it look like a fresh frame.
+        update(4);
+        expect(updates).toEqual([]);
+        expect(resyncs).toEqual(['frames_dropped', 'frames_dropped']);
+
+        // Rust answers that cursor with state(sequence=4, replayed_frames=3),
+        // followed by retained sequences 2, 3 and 4 in exactly that order.
+        state(4, 'state-c4', 3);
+        update(2);
+        update(3);
+        update(4);
+        update(4);
+        update(5);
+
+        expect(updates).toEqual([2, 3, 4, 5]);
+        expect(resyncs).toEqual(['frames_dropped', 'frames_dropped']);
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: 'c5' });
+    });
+
+    it('accepts a fresh seq0 baseline when a gap has no retained window', () => {
+        const probe = createProbe();
+        const states: number[] = [];
+        const updates: number[] = [];
+        const client = createHarnessStream({ socketFactory: () => probe });
+        const sub = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            onState: (state) => states.push(state.sequence),
+            onUpdate: (frame) => updates.push(frame.sequence)
+        });
+
+        probe.onopen?.();
+        probe.deliver(WELCOME());
+        probe.deliver({
+            type: 'subscription_state',
+            subscription_id: sub.id,
+            scope: 'session',
+            epoch: 'e1',
+            sequence: 1,
+            cursor: 'c1',
+            revisions: [],
+            publishes: ['session.updated']
+        });
+        const update = (sequence: number): void =>
+            probe.deliver({
+                type: 'update',
+                subscription_id: sub.id,
+                sequence,
+                cursor: `c${sequence}`,
+                kind: 'session.updated',
+                at: 1,
+                session: { id: 's1', revision: sequence }
+            });
+
+        update(3);
+        expect(updates).toEqual([]);
+        probe.deliver({
+            type: 'subscription_state',
+            subscription_id: sub.id,
+            scope: 'session',
+            epoch: 'e1',
+            sequence: 0,
+            cursor: 'fresh-c0',
+            revisions: [],
+            publishes: ['session.updated']
+        });
+        update(1);
+
+        expect(states).toEqual([1, 0]);
+        expect(updates).toEqual([1]);
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: 'c1' });
+    });
+
+    it('routes the Rust state/replay burst through the original id and resumes with the new id', () => {
+        const probe = createProbe();
+        const originalUpdates: Array<{ subscriptionId: string; sequence: number }> = [];
+        const resumedUpdates: Array<{ subscriptionId: string; sequence: number }> = [];
+        const client = createHarnessStream({ socketFactory: () => probe });
+        const original = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            onUpdate: (frame) => originalUpdates.push({ subscriptionId: frame.subscription_id, sequence: frame.sequence })
+        });
+        const resumed = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            pace: 'ack',
+            onUpdate: (frame) => resumedUpdates.push({ subscriptionId: frame.subscription_id, sequence: frame.sequence })
+        });
+
+        probe.onopen?.();
+        probe.deliver(WELCOME());
+        original.unsubscribe();
+
+        probe.deliver({
+            type: 'subscription_state',
+            subscription_id: resumed.id,
+            scope: 'session',
+            epoch: 'e1',
+            sequence: 2,
+            cursor: 'state-c2',
+            replayed_frames: 1,
+            revisions: [],
+            publishes: ['session.updated']
+        });
+        const update = (subscriptionId: string, sequence: number, cursor: string): void =>
+            probe.deliver({
+                type: 'update',
+                subscription_id: subscriptionId,
+                sequence,
+                cursor,
+                kind: 'session.updated',
+                at: 1,
+                session: { id: 's1', revision: sequence }
+            });
+
+        // This is the captured Rust order: state seq2, then a retained frame
+        // seq2 that still names the ORIGINAL subscription id.
+        update(original.id, 2, 'replay-c2');
+        expect(resumedUpdates).toEqual([{ subscriptionId: original.id, sequence: 2 }]);
+        expect(originalUpdates).toEqual([]);
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: 'state-c2' });
+
+        // A duplicate retained frame is suppressed, and the next live frame uses
+        // the NEW id with normal duplicate/gap suppression restored.
+        update(original.id, 2, 'replay-c2');
+        update(resumed.id, 3, 'c3');
+        expect(resumedUpdates).toEqual([
+            { subscriptionId: original.id, sequence: 2 },
+            { subscriptionId: resumed.id, sequence: 3 }
+        ]);
+        expect(framesOf(probe).filter((frame) => (frame as { type: string }).type === 'ack')).toEqual([
+            { type: 'ack', subscription_id: resumed.id, sequence: 2 },
+            { type: 'ack', subscription_id: resumed.id, sequence: 3 }
+        ]);
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: 'c3' });
+    });
+
+    it('does not apply a replay id to a different resource scope', () => {
+        const probe = createProbe();
+        const sessionUpdates: number[] = [];
+        const turnUpdates: number[] = [];
+        const resumedUpdates: number[] = [];
+        const client = createHarnessStream({ socketFactory: () => probe });
+        const session = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            onUpdate: (frame) => sessionUpdates.push(frame.sequence)
+        });
+        const turn = client.subscribe({
+            scope: 'turn',
+            sessionId: 's1',
+            turnId: 'u1',
+            onUpdate: (frame) => turnUpdates.push(frame.sequence)
+        });
+        const resumed = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            onUpdate: (frame) => resumedUpdates.push(frame.sequence)
+        });
+
+        probe.onopen?.();
+        probe.deliver(WELCOME());
+        probe.deliver({
+            type: 'subscription_state',
+            subscription_id: resumed.id,
+            scope: 'session',
+            epoch: 'e1',
+            sequence: 2,
+            cursor: 'state-c2',
+            replayed_frames: 1,
+            revisions: [],
+            publishes: ['session.updated']
+        });
+
+        // The turn id is a live different-scope subscription, not an alias for
+        // the session replay burst. It must stay with the turn pane.
+        probe.deliver({
+            type: 'update',
+            subscription_id: turn.id,
+            sequence: 2,
+            cursor: 'turn-c2',
+            kind: 'turn.upsert',
+            at: 1,
+            turn: { id: 'u1', index: 0, promptPreview: 'p', promptChars: 1, state: 'queued', status: 'queued', sectionCount: 0, stepCount: 0, activeAgents: [], blocks: [], updatedAt: 1 }
+        });
+        expect(sessionUpdates).toEqual([]);
+        expect(turnUpdates).toEqual([2]);
+        expect(resumedUpdates).toEqual([]);
+
+        // The actual retained session frame is routed to the resumed session;
+        // the following live update returns to normal new-id handling.
+        const sessionUpdate = (subscriptionId: string, sequence: number): void =>
+            probe.deliver({
+                type: 'update',
+                subscription_id: subscriptionId,
+                sequence,
+                cursor: `session-c${sequence}`,
+                kind: 'session.updated',
+                at: 1,
+                session: { id: 's1', revision: sequence }
+            });
+        sessionUpdate(session.id, 2);
+        sessionUpdate(resumed.id, 3);
+
+        expect(sessionUpdates).toEqual([]);
+        expect(turnUpdates).toEqual([2]);
+        expect(resumedUpdates).toEqual([2, 3]);
+    });
+
+    it('drops a cursor-expired resume cursor and resyncs without looping', () => {
+        const probes: Probe[] = [];
+        const clock = createClock();
+        const resyncs: string[] = [];
+        const client = createHarnessStream({
+            socketFactory: () => {
+                const probe = createProbe();
+                probes.push(probe);
+                return probe;
+            },
+            schedule: clock.schedule
+        });
+        const sub = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            onResync: (frame) => resyncs.push(frame.reason)
+        });
+
+        client.connect();
+        const first = probes[0];
+        first?.onopen?.();
+        first?.deliver(WELCOME());
+        first?.deliver({
+            type: 'subscription_state',
+            subscription_id: sub.id,
+            scope: 'session',
+            epoch: 'e1',
+            sequence: 1,
+            cursor: 'c1',
+            revisions: [],
+            publishes: ['session.updated']
+        });
+
+        first?.onclose?.({ code: 1006 });
+        clock.advance(10_000);
+        const second = probes[1];
+        second?.onopen?.();
+        expect(framesOf(second as Probe)).toEqual([
+            { type: 'hello', protocol: 'harness.v1', epoch: 'e1', cursor: 'c1' },
+            {
+                type: 'subscribe',
+                subscription_id: sub.id,
+                scope: 'session',
+                session_id: 's1',
+                pace: 'ordered',
+                cursor: 'c1'
+            }
+        ]);
+        second?.deliver(WELCOME());
+        second?.deliver({
+            type: 'resync_required',
+            subscription_id: sub.id,
+            reason: 'cursor_expired',
+            epoch: 'e1',
+            cursor: 'dead-cursor',
+            resources: []
+        });
+
+        expect(resyncs).toEqual(['frames_dropped', 'cursor_expired']);
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: null });
+        expect(framesOf(second as Probe).slice(-1)).toEqual([
+            { type: 'subscribe', subscription_id: sub.id, scope: 'session', session_id: 's1', pace: 'ordered' }
+        ]);
+
+        second?.onclose?.({ code: 1006 });
+        clock.advance(10_000);
+        const third = probes[2];
+        third?.onopen?.();
+
+        // The dead cursor is absent from both the hello and the fresh subscribe;
+        // a fresh baseline can now anchor the subscription without another expiry.
+        expect(framesOf(third as Probe)).toEqual([
+            { type: 'hello', protocol: 'harness.v1', epoch: 'e1' },
+            { type: 'subscribe', subscription_id: sub.id, scope: 'session', session_id: 's1', pace: 'ordered' }
+        ]);
+        third?.deliver(WELCOME());
+        third?.deliver({
+            type: 'subscription_state',
+            subscription_id: sub.id,
+            scope: 'session',
+            epoch: 'e1',
+            sequence: 0,
+            cursor: 'fresh-c0',
+            revisions: [],
+            publishes: ['session.updated']
+        });
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: 'fresh-c0' });
+        expect(resyncs).toEqual(['frames_dropped', 'cursor_expired', 'frames_dropped']);
+    });
+
+    it('rejects a stale epoch baseline and a stale revision payload without losing sequence progress', () => {
+        const probe = createProbe();
+        const states: unknown[] = [];
+        const updates: number[] = [];
+        const resyncs: string[] = [];
+        const client = createHarnessStream({ socketFactory: () => probe });
+        const sub = client.subscribe({
+            scope: 'session',
+            sessionId: 's1',
+            onState: (state) => states.push(state),
+            onUpdate: (frame) => updates.push(frame.sequence),
+            onResync: (frame) => resyncs.push(frame.reason)
+        });
+
+        probe.onopen?.();
+        probe.deliver(WELCOME('e1'));
+        probe.deliver({
+            type: 'subscription_state',
+            subscription_id: sub.id,
+            scope: 'session',
+            epoch: 'e1',
+            sequence: 1,
+            cursor: 'c1',
+            revisions: [{ resource: 'usage', id: 's1', revision: 5, epoch: 'e1' }],
+            publishes: ['usage.updated']
+        });
+        probe.deliver({
+            type: 'subscription_state',
+            subscription_id: sub.id,
+            scope: 'session',
+            epoch: 'e0',
+            sequence: 9,
+            cursor: 'old-cursor',
+            revisions: [],
+            publishes: []
+        });
+
+        expect(states).toHaveLength(1);
+        expect(resyncs).toEqual(['epoch_mismatch']);
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: 'c1' });
+
+        const usage = (sequence: number, revision: number): void =>
+            probe.deliver({
+                type: 'update',
+                subscription_id: sub.id,
+                sequence,
+                cursor: `c${sequence}`,
+                kind: 'usage.updated',
+                at: 1,
+                usage_patch: { revision }
+            });
+
+        usage(2, 4);
+        usage(3, 6);
+        expect(updates).toEqual([3]);
+        expect(client.resumeState()).toEqual({ epoch: 'e1', cursor: 'c3' });
     });
 });
