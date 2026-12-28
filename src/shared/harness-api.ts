@@ -3556,6 +3556,13 @@ export interface ThreadSummary {
      * answers 400 for it).
      */
     status: "idle" | "running" | "paused" | "stopped";
+    /**
+     * Soft-delete marker on a retained row. Canonical roster pages omit inactive rows; identified
+     * reads and noncanonical raw projections can still carry this marker without destroying the row.
+     */
+    inactive?: boolean;
+    /** Epoch milliseconds when the row was soft-deleted, when the record states one. */
+    inactive_at?: number;
     /** Why the latest run stopped before its conclusion, when the record states one. */
     stop_reason?: string;
     /** Creation order, monotonic per session. */

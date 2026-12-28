@@ -40,6 +40,10 @@ export type ThreadRow = {
     // conversation at a turn boundary). A row must be able to state it, or the mapper
     // would have to invent a value for a real server state.
     status: 'idle' | 'running' | 'paused' | 'stopped';
+    // Soft-delete metadata survives on identified/raw rows. Live roster projections filter the
+    // row, while sessionThreadsOf consumes the marker/ledger for DOM hiding and revival.
+    inactive?: boolean;
+    inactiveAt?: number;
     sequence: number;
     ownerThreadId?: string;
     label?: string;

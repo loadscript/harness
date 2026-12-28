@@ -9001,6 +9001,50 @@ svg.action-glyph {
     color: var(--text);
 }
 
+/* The latest-image trigger lives after the caption, below the timeline track.
+   It is mounted only when a section has an image descriptor, so image-free bars
+   keep their previous DOM and geometry. */
+.context-bar-image-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: flex-end;
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    padding: 3px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    color: var(--muted);
+    cursor: zoom-in;
+}
+
+.context-bar-image-button:hover,
+.context-bar-image-button:focus-visible {
+    border-color: var(--accent);
+    color: var(--text);
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.context-bar-image-button svg {
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+}
+
+.preview-tool-image {
+    min-width: 0;
+}
+
+.preview-empty-result {
+    margin: 0;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 11.5px;
+}
+
 /* ===========================================================================
    T22: the ONE current tail block (R23) — ui/turns.ts `createContextBarSurface`
 

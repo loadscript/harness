@@ -59,6 +59,7 @@ import {
     readRawTurns,
     readStepDetail,
     readTranscript,
+    transcriptPayloadReadFailed,
     readTranscriptMessages,
     readTurnDisplay,
     readTurnPrompt,
@@ -68,11 +69,13 @@ import {
     removeConversationOnUnload,
     removeThread,
     resetConversation,
+    inactiveThreadLedgerOf,
     sessionViewOf,
     stopConversation,
     stopThread,
     receiptLink as receiptLinkOf,
     threadRowOf,
+    visibleThreadRowsOf,
     writeTranscript
 } from './view-api';
 
@@ -224,6 +227,38 @@ describe('the render-model boundary', () => {
         // The identified read adds the invocation roster and the transcript revision.
         expect(threadRowOf(thread).revision).toBe(6);
         expect(threadRowOf(thread).invocationIds).toEqual(['i1']);
+    });
+
+    it('retains inactive markers while filtering only the visible roster projection', () => {
+        const retiredWire: ThreadSummary = {
+            ...rosterRow,
+            id: 'th retired',
+            sequence: 2,
+            inactive: true,
+            inactive_at: 123
+        };
+        const live = threadRowOf(rosterRow);
+        const retired = threadRowOf(retiredWire);
+
+        expect(retired).toEqual({
+            id: 'th retired',
+            agent: 'instruct',
+            origin: 'host',
+            status: 'idle',
+            inactive: true,
+            inactiveAt: 123,
+            sequence: 2,
+            transcriptState: 'ok',
+            messageCount: 2,
+            hasTranscript: true
+        });
+        expect(visibleThreadRowsOf([live, retired]).map((row) => row.id)).toEqual(['th a']);
+        // A live row named by the ledger is revived, not suppressed; the retired row still adds its
+        // positive marker to the retained ledger.
+        expect(inactiveThreadLedgerOf(['th a'], [live, retired])).toEqual(['th a', 'th retired']);
+        expect(inactiveThreadLedgerOf(undefined, [retired])).toEqual(['th retired']);
+        expect(visibleThreadRowsOf([live]).map((row) => row.id)).toEqual(['th a']);
+        expect(inactiveThreadLedgerOf(undefined, [live])).toBeUndefined();
     });
 });
 
@@ -765,7 +800,8 @@ describe('the transcript surface', () => {
             'GET /v1/harness/sessions/s1/threads/th-a/transcript/document': broken
         });
 
-        expect(await readTranscript('s1', 'th-a')).toEqual({
+        const payload = await readTranscript('s1', 'th-a');
+        expect(payload).toEqual({
             threadId: 'th-a',
             agent: 'instruct',
             messages: [],
@@ -773,6 +809,7 @@ describe('the transcript surface', () => {
             revision: 4,
             invalid: { error: 'expected an array', raw: '"nope"', storedType: 'string' }
         });
+        expect(transcriptPayloadReadFailed(payload)).toBe(false);
     });
 
     it('answers an honest empty document when BOTH reads fail, instead of throwing', async () => {
@@ -787,7 +824,8 @@ describe('the transcript surface', () => {
             }
         );
 
-        expect(await readTranscript('s1', 'th-a')).toEqual({
+        const payload = await readTranscript('s1', 'th-a');
+        expect(payload).toEqual({
             threadId: 'th-a',
             agent: '',
             messages: [],
@@ -795,6 +833,7 @@ describe('the transcript surface', () => {
             revision: 0,
             invalid: { error: 'The transcript could not be read.', raw: '[]' }
         });
+        expect(transcriptPayloadReadFailed(payload)).toBe(true);
     });
 
     it('pages the message read for display, separately from the editable document', async () => {

@@ -171,6 +171,7 @@ import { isAgentRank } from '../../types';
 // mutate both. TYPE-only for the tree shapes, plus the two DOM-free helpers the
 // renderer needs — nothing here pulls in a server-side fold.
 import type {
+    ContextBlock,
     DisplayAttachmentSummary,
     DisplayNode,
     DisplayNoticeNode,
@@ -225,7 +226,7 @@ import { applyAttachmentChips } from './attachments';
 import { enhanceFileLinks } from './file-links';
 import { openFilePreview } from './file-preview';
 import type { FilePreviewReader, FilePreviewResolver } from './file-preview';
-import { openAttachmentDialog, enhanceImages, openImageDialog } from './preview';
+import { createSectionImageController, enhanceImages, imageIndexInStep, openAttachmentDialog, openImageDialog, sectionImageKeyOf } from './preview';
 // C5 transcript editing: the PUT answer's transcript document. TYPE-ONLY, so this
 // never pulls the fetch client into the UI graph at runtime.
 import type { ThreadTranscriptPayload } from '../view-model';
@@ -758,6 +759,12 @@ export type TurnBoardOptions = {
         blockId: string;
         sessionId?: string;
     }) => Promise<TurnBlockDetail>;
+    // Transcript bytes for the section image inspector/dialog. The board checks its
+    // cached document first and asks the shell to refresh on a miss or stale selection.
+    loadThreadTranscript?: (input: {
+        threadId: string;
+        refresh: boolean;
+    }) => Promise<ThreadTranscriptPayload | undefined>;
     // The verbatim prompt of ONE turn, asked for only when the user presses that
     // prompt's copy control and the row holds a bounded preview instead of the full
     // text (`promptIsPreviewOf`). The shell owns the identified turn read (./view-api.ts
@@ -1886,6 +1893,10 @@ type ContextBarSurface = {
     placeTail: (flow: HTMLElement | undefined, pending?: HTMLElement) => void;
     /** Repaint the dialog this surface owns from the section's current metadata. */
     refresh: () => void;
+    /** Refresh only an open inspector's image when its step media changed. */
+    refreshImages: () => void;
+    /** Re-derive the latest image button/dialog from this section's current nodes. */
+    syncImages: (section: TurnSection | undefined, threadId: string | undefined) => void;
     /** Close the dialog this surface owns WITHOUT destroying the strip (a sibling section's
      *  click replaces the reader's segment, exactly as a second click on this strip does). */
     closeDetail: () => void;
@@ -4254,15 +4265,59 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // `preview`, ./threads.ts), so without this map every `setThreads` — one per streamed
     // frame — would wipe the document the reader is looking at.
     const threadTranscripts = new Map<string, ThreadTranscriptPayload>();
+    // Section image controllers outlive an individual paint pass, so a transcript
+    // arrival can refresh every open image surface even when its roster row is not
+    // joined yet. destroy() removes the registration with the section/tile.
+    const screenshotImageSurfaces = new Set<{
+        refreshThread: (threadId: string) => void;
+        resync: () => void;
+        closeImage: () => void;
+        invalidate: () => void;
+        destroy: () => void;
+    }>();
+
+    const readableTranscriptPayload = (payload: ThreadTranscriptPayload): boolean =>
+        payload.invalid === undefined && Array.isArray(payload.messages);
+
+    const invalidRecordForPayload = (
+        threadId: string,
+        payload: ThreadTranscriptPayload
+    ): SessionThreadEntry['invalid'] => {
+        if (payload.invalid === undefined) return undefined;
+        let messages: unknown;
+        try {
+            messages = JSON.parse(payload.invalid.raw) as unknown;
+        } catch {
+            messages = payload.invalid.raw;
+        }
+        return { id: threadId, agent: payload.agent, error: payload.invalid.error, messages };
+    };
 
     // Joins a stored transcript back onto a roster row that has no messages of its own.
+    // A confirmed readable payload also clears an invalid verdict reintroduced by a
+    // compact roster frame; incomplete responses retain the previous verdict.
     const withStoredTranscript = (entry: SessionThreadEntry): SessionThreadEntry => {
-        if (entry.messages !== undefined) return entry;
-
         const stored = threadTranscripts.get(entry.id);
         if (stored === undefined) return entry;
 
-        return { ...entry, messages: Array.isArray(stored.messages) ? stored.messages : [] };
+        const readable = readableTranscriptPayload(stored);
+        const invalid = invalidRecordForPayload(entry.id, stored);
+        if (entry.messages === undefined) {
+            const next: SessionThreadEntry = {
+                ...entry,
+                messages: Array.isArray(stored.messages) ? stored.messages : []
+            };
+            if (invalid !== undefined) next.invalid = invalid;
+            else if (readable) delete next.invalid;
+            return next;
+        }
+        if (invalid !== undefined) return { ...entry, invalid };
+        if (readable && entry.invalid !== undefined) {
+            const next = { ...entry };
+            delete next.invalid;
+            return next;
+        }
+        return entry;
     };
 
     // Install the transcript the shell read for one conversation and repaint the surfaces
@@ -4273,6 +4328,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         if (payload === undefined) return;
 
         threadTranscripts.set(threadId, payload);
+        // Image surfaces must repaint even when this transcript arrives before the
+        // roster join; returning early for the roster must not strand an open dialog.
+        for (const surface of screenshotImageSurfaces) surface.refreshThread(threadId);
 
         let joined = false;
         roster = roster.map((entry) => {
@@ -4280,34 +4338,21 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
             joined = true;
 
-            return {
+            const next: SessionThreadEntry = {
                 ...entry,
-                messages: Array.isArray(payload.messages) ? payload.messages : [],
-                // An unreadable document states itself on the row, which is what keeps the
-                // conversation focusable and fixable (C5) instead of merely empty.
-                ...(payload.invalid === undefined
-                    ? {}
-                    : {
-                          invalid: {
-                              id: threadId,
-                              agent: payload.agent,
-                              error: payload.invalid.error,
-                              // The stored value, PARSED back out of the document text — the
-                              // editor quotes the JSON the server kept, not a quoted string of
-                              // it. Same rule ./view-shell.ts `storedValueOf` applies to the raw
-                              // export; a document the server accepted as raw data (not JSON)
-                              // is quoted as its text.
-                              messages: (() => {
-                                  try {
-                                      return JSON.parse(payload.invalid.raw) as unknown;
-                                  } catch {
-                                      return payload.invalid.raw;
-                                  }
-                              })()
-                          }
-                      })
+                messages: Array.isArray(payload.messages) ? payload.messages : []
             };
+            // A confirmed readable payload clears the previous verdict. An incomplete
+            // response without `invalid` leaves it untouched; a confirmed invalid
+            // payload installs the new verdict and its exact stored value.
+            const invalid = invalidRecordForPayload(threadId, payload);
+            if (invalid !== undefined) next.invalid = invalid;
+            else if (readableTranscriptPayload(payload)) delete next.invalid;
+            return next;
         });
+        // The roster invalid map changed above; repaint the conversation markers as
+        // well as the action bars so readable recovery is visible without a reload.
+        paintRosterInvalid();
 
         // A transcript can arrive for a conversation the roster has not published (yet);
         // the document is still stored above so the next roster frame adopts it.
@@ -9588,6 +9633,21 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         ): ContextBarModel =>
             contextBarOf(section === undefined ? undefined : { turnId, sections: [section] });
 
+        // Resolve the persistent transcript that owns one compiled section. The root
+        // falls back to the tile's recorded thread; delegated sections use the server's
+        // direct join first, then the roster/learned invocation joins. No task-text or
+        // array-position inference is allowed here.
+        const threadForSection = (section: TurnSection | undefined): string | undefined => {
+            if (section === undefined) return undefined;
+            const entry = compiledSections.get(section.id);
+            const direct = compiledConversationOf(section);
+
+            if (entry?.key === ROOT_KEY)
+                return direct ?? runtimeThreadId ?? compiledSummary?.threadId ?? persistentIdOf(entry) ?? learnedThreads.get(ROOT_KEY);
+
+            return direct ?? (entry === undefined ? undefined : persistentIdOf(entry)) ?? (entry === undefined ? undefined : learnedThreads.get(entry.key));
+        };
+
         // Every surface this tile owns, in creation order. T11's rule that one activation
         // REPLACES the reader's segment rather than stacking a second modal over the same turn
         // was enforced by a single tile-wide dialog pointer; with one strip per section the same
@@ -9618,7 +9678,66 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             let bar: ContextBar | undefined;
             // The one segment dialog THIS surface opened. Kept so a metadata change can
             // refresh it and a teardown can close it — never so that a second one can stack.
-            let detail: { dialog: BlockDetailDialog; fingerprint: string } | undefined;
+            let detail: { dialog: BlockDetailDialog; fingerprint: string; imageFingerprint: string; block: ContextBlock } | undefined;
+            let currentSection: TurnSection | undefined;
+            let currentThreadId: string | undefined;
+
+            // The latest-image controller is owned by this section, not by the tile.
+            // Its transcript callbacks read the board cache first and delegate only a
+            // miss/stale read to the shell's bounded, generation-guarded loader.
+            const images = createSectionImageController({
+                cachedTranscript: (threadId) => threadTranscripts.get(threadId),
+                loadTranscript: (input) => options.loadThreadTranscript?.(input) ?? Promise.resolve(undefined),
+                onOpen: () => {
+                    for (const surface of screenshotImageSurfaces) surface.closeImage();
+                    closeDetail();
+                }
+            });
+            const imageRegistration = {
+                closeImage: (): void => images.close(),
+                refreshThread: (threadId: string): void => {
+                    images.refreshThread(threadId);
+                    if (currentThreadId !== threadId || detail === undefined) return;
+
+                    // Invalidate the old inspector answer first. Only a matching bytes
+                    // payload starts a new inspector request, preventing refresh loops.
+                    detail.dialog.invalidateImage();
+                    const step = stepForBlock(currentSection, detail.block);
+                    if (step !== undefined) {
+                        const mediaIndex = imageIndexInStep(step);
+                        if (mediaIndex !== undefined && images.cachedImage(step, mediaIndex) !== undefined)
+                            detail.dialog.refreshImage();
+                    }
+                },
+                resync: (): void => {
+                    const nextThreadId = threadForSection(currentSection);
+                    const changed = nextThreadId !== currentThreadId;
+                    currentThreadId = nextThreadId;
+                    images.sync(currentSection, nextThreadId);
+                    if (!changed) return;
+                    detail?.dialog.invalidateImage();
+                    if (detail === undefined || nextThreadId === undefined) return;
+
+                    const step = stepForBlock(currentSection, detail.block);
+                    const mediaIndex = step === undefined ? undefined : imageIndexInStep(step);
+                    if (step !== undefined && mediaIndex !== undefined && images.cachedImage(step, mediaIndex) !== undefined)
+                        detail.dialog.refreshImage();
+                },
+                invalidate: (): void => {
+                    // Session bind invalidates the image controller and the segment
+                    // inspector together. Closing the inspector advances its own
+                    // imageTicket, so a transcript load already in flight cannot
+                    // paint into a dialog owned by the previous session.
+                    closeDetail();
+                    images.invalidate();
+                },
+                destroy: (): void => {
+                    closeDetail();
+                    images.destroy();
+                    screenshotImageSurfaces.delete(imageRegistration);
+                }
+            };
+            screenshotImageSurfaces.add(imageRegistration);
 
              // --- the current tail body (T22, R23; widened by T23; moved by T27, R2) ------
             // Minted once per surface, so the element that prints the newest block is ONE
@@ -10133,6 +10252,33 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             /** True when the bar, not the chip wall, is this section's tool surface. */
             const driven = (): boolean => model !== undefined && contextBarReplacesChips(model);
 
+            // Join a clicked block to its opening DisplayStep. `eventFrom` is the
+            // opening event index; result-only legacy blocks use the same index on
+            // the step itself. Never parse a media id such as `shot-N` for this join.
+            const stepForBlock = (section: TurnSection | undefined, block: ContextBlock): DisplayStep | undefined => {
+                if (section === undefined) return undefined;
+                const eventFrom = block.eventFrom;
+                if (eventFrom === undefined) return undefined;
+
+                return section.nodes.find(
+                    (node): node is DisplayStep =>
+                        node.kind === 'tool' &&
+                        (node.id === String(eventFrom) || node.detail?.stepId === String(eventFrom))
+                );
+            };
+
+            const imageFingerprintForBlock = (section: TurnSection | undefined, block: ContextBlock): string => {
+                const step = stepForBlock(section, block);
+                const mediaIndex = step === undefined ? undefined : imageIndexInStep(step);
+                const media = step !== undefined && mediaIndex !== undefined ? step.media?.[mediaIndex] : undefined;
+                if (step === undefined || mediaIndex === undefined || media === undefined) return '';
+                return sectionImageKeyOf({ step, media, mediaIndex }) ?? '';
+            };
+
+            const sectionForBlock = (block: ContextBlock): TurnSection | undefined =>
+                compiledSections.get(block.sectionId)?.compiledSection ??
+                (currentSection?.id === block.sectionId ? currentSection : undefined);
+
             // Opens one segment's full detail: the ONLY place the block route is called.
             const openSegment = (input: ContextBarActivateInput): void => {
                 const loader = options.loadBlockDetail;
@@ -10150,15 +10296,30 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // dialog close first, while each surface still tracks its own for refresh and
                 // teardown.
                 for (const other of contextBarSurfaces) other.closeDetail();
+                for (const surface of screenshotImageSurfaces) surface.closeImage();
 
                 const dialog = openBlockDetail({
                     block: input.block,
                     turnId,
                     ...(boundSession === undefined ? {} : { sessionId: boundSession }),
-                    ...(loader === undefined ? {} : { load: loader })
+                    ...(loader === undefined ? {} : { load: loader }),
+                    loadImage: async ({ block, refresh }) => {
+                        const section = sectionForBlock(block);
+                        const step = stepForBlock(section, block);
+                        if (section === undefined || step === undefined) return undefined;
+                        const mediaIndex = imageIndexInStep(step);
+                        if (mediaIndex === undefined) return undefined;
+
+                        return images.resolve(step, mediaIndex, refresh);
+                    }
                 });
 
-                detail = { dialog, fingerprint: blockDetailFingerprintOf(input.block) };
+                detail = {
+                    dialog,
+                    fingerprint: blockDetailFingerprintOf(input.block),
+                    imageFingerprint: imageFingerprintForBlock(currentSection, input.block),
+                    block: input.block
+                };
                 host.dataset.open = dialog.blockId;
             };
 
@@ -10188,16 +10349,46 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 }
 
                 const fingerprint = blockDetailFingerprintOf(next);
-                if (fingerprint === open.fingerprint) return;
+                const imageFingerprint = imageFingerprintForBlock(currentSection, next);
+                if (fingerprint === open.fingerprint && imageFingerprint === open.imageFingerprint) return;
 
-                detail = { dialog: open.dialog, fingerprint };
-                open.dialog.refresh(next);
+                const textChanged = fingerprint !== open.fingerprint;
+                detail = { dialog: open.dialog, fingerprint, imageFingerprint, block: next };
+                if (textChanged) open.dialog.refresh(next);
+                else open.dialog.refreshImage();
+            };
+
+            // Content-only frames must not re-issue a running block-detail request.
+            // This narrower pass is used after node/step content updates; the normal
+            // context refresh above still owns text metadata and request invalidation.
+            const refreshImages = (): void => {
+                const open = detail;
+                if (open === undefined || !open.dialog.isOpen()) {
+                    detail = undefined;
+                    return;
+                }
+
+                const next = model?.blocks.find((block) => block.id === open.dialog.blockId);
+                if (next === undefined) {
+                    open.dialog.close();
+                    detail = undefined;
+                    delete host.dataset.open;
+                    return;
+                }
+
+                const imageFingerprint = imageFingerprintForBlock(currentSection, next);
+                if (imageFingerprint === open.imageFingerprint) return;
+
+                detail = { ...open, imageFingerprint, block: next };
+                open.dialog.refreshImage();
             };
 
             const sync = (section: TurnSection | undefined, turnId: string): boolean => {
                 const wasDriven = driven();
                 const next = sectionContextModel(turnId, section);
 
+                currentSection = section;
+                currentThreadId = threadForSection(section);
                 model = next;
 
                 if (!next.available) {
@@ -10208,7 +10399,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                     if (bar !== undefined) {
                         bar.destroy();
                         bar = undefined;
+                        images.detach();
                     }
+                    images.sync(undefined, undefined);
 
                     clearTail();
                     host.replaceChildren();
@@ -10223,6 +10416,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 if (bar === undefined) {
                     bar = mountContextBar({ onActivate: openSegment });
                     host.append(bar.element);
+                    images.attach(bar.element);
                 }
 
                 // T27 (R2): the tail block is mounted here only the FIRST time, or after a
@@ -10233,6 +10427,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 if (tail.parentElement === null) host.append(tail);
 
                 bar.setModel(next);
+                images.sync(section, currentThreadId);
                 host.hidden = false;
                 host.dataset.turnId = turnId;
                 // Provenance, readable without a second lookup: WHICH section this strip
@@ -10262,10 +10457,12 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // modal behind with an already-detached strip (a focus trap and the counted
                 // body scroll lock would survive the card that owned it).
                 closeDetail();
+                imageRegistration.destroy();
 
                 if (bar !== undefined) {
                     bar.destroy();
                     bar = undefined;
+                    images.detach();
                 }
 
                 // The tail body is the user-visible half of the surface: its text must go
@@ -10295,6 +10492,15 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // changes only the flow's newest text node must still move the block.
                 placeTail,
                 refresh,
+                refreshImages,
+                syncImages: (section, threadId) => {
+                    // Content-only step frames can arrive without a context sync.
+                    // Keep the inspector's section join on the same post-state tree
+                    // used for latest-image selection.
+                    currentSection = section;
+                    currentThreadId = threadId;
+                    images.sync(section, threadId);
+                },
                 closeDetail,
                 destroy
             };
@@ -11610,6 +11816,14 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
             const source = section ?? entry.compiledSection;
             const driven = surface.driven();
+            // step:set and content frames do not always carry context ops. Re-derive
+            // the image selection from the post-state section on every content pass,
+            // so an already-open dialog follows the newest image-bearing step.
+            surface.syncImages(driven ? source : undefined, driven ? threadForSection(source) : undefined);
+            // The narrower image pass refreshes an open RESULT pane when step media changed.
+            // Unlike the full metadata refresh, it never re-issues a running block-detail
+            // request for a content-only frame with unchanged block text.
+            surface.refreshImages();
             const tail = driven ? contextTailOf(source) : undefined;
 
             surface.setTail(tail);
@@ -13519,6 +13733,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         deletingRequests.clear();
         activeDeleteSuppressions.clear();
 
+        // A board clear also invalidates every image request, including one whose
+        // section was already removed from the tile's registry.
+        for (const surface of screenshotImageSurfaces) surface.invalidate();
+        screenshotImageSurfaces.clear();
         // T3 (R3): every card this board followed is gone with its rows.
         threadTranscripts.clear();
         followedIds.clear();
@@ -14051,6 +14269,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // view teardown and on `pagehide`; a reload re-reads server state anyway.
     const destroy = (): void => {
         for (const turn of turns) turn.destroy();
+        for (const surface of screenshotImageSurfaces) surface.invalidate();
+        screenshotImageSurfaces.clear();
     };
 
     // N3: bind the board to one session. A card rendered for a different session
@@ -14090,6 +14310,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // one. Clearing the reported set here is also what forces a FRESH report for the
         // next conversation even when its ids happen to read the same.
         if (boundSession !== undefined) {
+            for (const surface of screenshotImageSurfaces) surface.invalidate();
             threadTranscripts.clear();
             followedIds.clear();
         }
@@ -14218,6 +14439,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // its own card.
         for (const turn of turns) turn.refreshThreadRoster();
         placeAllTurns();
+        // A roster can supply the invocation join that was missing when the
+        // transcript arrived. Rebind every image surface to that newly proven thread.
+        for (const surface of screenshotImageSurfaces) surface.resync();
         // Cards are (re)created by the projection above, so the invalid marks are
         // applied after it and always describe the roster this call just installed.
         paintRosterInvalid();

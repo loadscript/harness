@@ -14,19 +14,17 @@
 // The three places the wire is genuinely narrower than the projector, and what
 // this module does about each (escalated in the T14 report as contract gaps):
 //
-//   1. `DisplayStep.detail` (the internal `DisplayStepDetailRef`) is NOT a wire
-//      field. The detail route's key IS `step.id` (the opening event's index — the
-//      contract states that identity in `DisplayStep`), so the ref is rebuilt from
-//      the addressing the wire guarantees: `stepId = step.id`, `hasResult =
-//      state !== 'running'`, `truncated` from the preview bounds the row carries.
+//   1. `DisplayStep.detail` (the internal `DisplayStepDetailRef`) is not declared by
+//      the generated wire record, but both live projectors transport it. Preserve its
+//      result identity and verdicts when present; rebuild only the legacy fallback from
+//      `step.id` and the preview bounds. The detail route's key remains `step.id`.
 //   2. `DisplayStep.panels` is a full `ToolUiPanel[]` on the wire and a bounded
 //      `DisplayPanelSummary[]` in the render model. `summarizePanels` performs the
 //      same reduction the projector does, so the board never paints a full table it
 //      received bytes for.
-//   3. `DisplayStep.outcome` / `startedAt` / `endedAt` are not wire fields at all.
-//      They are left ABSENT rather than invented: the renderers already treat an
-//      absent outcome as "the frame says nothing", which is the honest statement, and
-//      a synthesized one would be a claim about a run this client did not observe.
+//   3. `DisplayStep.outcome` / `startedAt` are not declared by the generated wire
+//      record and stay absent. `endedAt`, however, is emitted by both projectors and
+//      is copied because settlement ordering uses it when no result event id exists.
 //
 // A THIRD gap, CLOSED on the action summary (R-UI-1, 2026-12-02): the spec's
 // `DisplayStep` declares no `action`, but `getSessionTurnDisplay` transports the
@@ -56,6 +54,12 @@
 // or the `inPrompt` verdict, while the routes transport the projector's record verbatim
 // (`name`, `at`, `endedAt`, `durationMs`, `argsChars`, `resultChars`, `inPrompt`). See
 // `projectBlock` below for the one mapping that reads them.
+//
+// A FIFTH wire delta is the Rust media envelope. `summarize_media` emits
+// `{ media: [...], count }`, while the established frontend `DisplayStep.media` is the
+// descriptor array itself. `wireMediaOf` unwraps that envelope at this boundary; the
+// envelope count is not part of the internal array contract and is deliberately not
+// invented into it. The TypeScript projector already emits the array shape.
 import type {
     ContextBlock as WireContextBlock,
     DisplayBlockSummary,
@@ -173,25 +177,49 @@ export const summarizePanels = (
     });
 };
 
-// R-UI-1 (C1): the one non-generated declaration of the `action` projection delta.
-//
-// The spec's closed `DisplayStep` omits `action`, yet the display route transports the
-// projector's record verbatim (../server/api.ts `getSessionTurnDisplay` spreads and casts
-// `projector.display()`), so a real owner question carries it — request, options, the
-// recorded answer and the server's expiry verdict (../shared/turn-display.ts:347-370,
-// minted by ../server/turn-projector.ts:3694/3733/4029). This intersection is intentionally
-// local to the non-generated projection layer (see the header): the vendored generated
-// contract is never hand-edited, so a re-vendor cannot silently drop the field.
-type WireStepWithAction = WireStep & { action?: DisplayActionSummary };
+// R-UI-1 (C1) and the projection gaps above: these declarations live only in the
+// non-generated adapter. The vendored generated contract is never hand-edited, so a
+// re-vendor cannot silently drop fields that the real projectors already transport.
+// The action summary still travels verbatim when the route publishes it.
+type WireMediaDescriptor = NonNullable<WireStep['media']>[number];
+type WireMediaEnvelope = { media?: WireMediaDescriptor[]; count?: number };
+type WireStepProjection = Omit<WireStep, 'media'> & {
+    action?: DisplayActionSummary;
+    media?: WireMediaDescriptor[] | WireMediaEnvelope;
+    detail?: {
+        resultStepId?: string | number;
+        hasResult?: boolean;
+        truncated?: boolean;
+    };
+    endedAt?: number;
+};
 
-const wireActionOf = (step: WireStep): DisplayActionSummary | undefined =>
-    (step as WireStepWithAction).action;
+const wireActionOf = (step: WireStepProjection): DisplayActionSummary | undefined => step.action;
 
-// A wire step -> the `DisplayStep` union member. `detail` is rebuilt from the
-// identity the contract guarantees (see the header); everything the wire does not
-// publish stays absent.
+// Accept both the TypeScript projector's array and the Rust projector's envelope.
+// A malformed envelope is absent rather than being forwarded as a non-array media value.
+const wireMediaOf = (step: WireStepProjection): WireMediaDescriptor[] | undefined => {
+    const media = step.media;
+    if (Array.isArray(media)) return media;
+    if (typeof media !== 'object' || media === null) return undefined;
+
+    const envelope = media as WireMediaEnvelope;
+    return Array.isArray(envelope.media) ? envelope.media : undefined;
+};
+
+// Event identities are decimal strings on the wire. Accept a numeric legacy value too,
+// but never turn an invalid value into NaN or an invented settlement event.
+const wireEventIdOf = (value: string | number | undefined): string | undefined => {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    return undefined;
+};
+
+// A wire step -> the `DisplayStep` union member. Real projectors publish the detail
+// reference and settlement timestamp; preserve them instead of reducing every step to
+// its opening id. Legacy records without those fields retain the old derived fallback.
 export const projectStep = (
-    step: WireStep & { turnId?: string; sectionId?: string },
+    step: WireStepProjection & { turnId?: string; sectionId?: string },
     fallback: { turnId: string; sectionId: string }
 ): DisplayStep => {
     const turnId = step.turnId ?? fallback.turnId;
@@ -200,6 +228,13 @@ export const projectStep = (
     const preview = step.preview;
     const argsPreview = step.argsPreview;
     const action = wireActionOf(step);
+    const media = wireMediaOf(step);
+    const resultStepId = wireEventIdOf(step.detail?.resultStepId);
+    const hasResult = typeof step.detail?.hasResult === 'boolean' ? step.detail.hasResult : settled;
+    const truncated =
+        typeof step.detail?.truncated === 'boolean'
+            ? step.detail.truncated
+            : (preview?.length ?? 0) >= 200 || (argsPreview?.length ?? 0) >= 200;
 
     return {
         kind: step.kind,
@@ -212,7 +247,8 @@ export const projectStep = (
         ...(preview === undefined ? {} : { preview }),
         state: step.state,
         ...(step.durationMs === undefined ? {} : { durationMs: step.durationMs }),
-        ...(step.media === undefined ? {} : { media: step.media }),
+        ...(step.endedAt === undefined ? {} : { endedAt: step.endedAt }),
+        ...(media === undefined ? {} : { media }),
         ...(summarizePanels(step.panels) === undefined ? {} : { panels: summarizePanels(step.panels) }),
         // R-UI-1: the action summary travels on the real route even though the spec
         // omits it (header). Copying it verbatim is what lets the card know the
@@ -221,12 +257,9 @@ export const projectStep = (
         ...(action === undefined ? {} : { action }),
         detail: {
             stepId: step.id,
-            hasResult: settled,
-            // A preview that hit either bound means the detail route holds strictly
-            // more; absent previews say nothing, so they are not "truncated".
-            truncated:
-                (preview?.length ?? 0) >= 200 ||
-                (argsPreview?.length ?? 0) >= 200
+            ...(resultStepId === undefined ? {} : { resultStepId }),
+            hasResult,
+            truncated
         }
     };
 };
@@ -251,7 +284,7 @@ export const projectNode = (node: WireNode): DisplayNode | undefined => {
     // (`DisplayStep.panels`), so the scratch board and every step-addressed action died with
     // them. Both spellings map to the same projection; neither is invented.
     if (node.kind === 'step' || node.kind === ('tool' as WireNode['kind']) || node.kind === ('action' as WireNode['kind'])) {
-        return projectStep(node as unknown as WireStep, { turnId: '', sectionId: '' });
+        return projectStep(node as unknown as WireStepProjection, { turnId: '', sectionId: '' });
     }
 
     if (node.kind === 'notice') {

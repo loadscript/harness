@@ -292,6 +292,52 @@ describe('canonical display facade', () => {
         expect(view.actions?.map((action) => action.request.id)).toEqual(['a1']);
     });
 
+    it('hides soft-deleted rows on reopen and revives a live row named by the stale ledger', async () => {
+        const originalItems = rosterPage.items;
+        const originalInactive = session.inactive_thread_ids;
+        const retired: ThreadSummary = {
+            ...threads[1],
+            id: 't3',
+            sequence: 2,
+            status: 'idle',
+            transcript_state: 'ok',
+            transcript_error: undefined,
+            message_count: 1,
+            has_transcript: true,
+            preview: 'retained',
+            inactive: true,
+            inactive_at: 123
+        };
+
+        try {
+            rosterPage.items = [...threads, retired];
+            // t1 is deliberately live/unmarked despite its stale ledger membership: the row is the
+            // newer word and must revive. t3 is the actual soft-deleted row.
+            session.inactive_thread_ids = ['t1', 't3'];
+
+            const view = await openSession('s1', { visibleTurns: 0 });
+
+            expect(view.threadViews?.map((row) => row.id)).toEqual(['t1', 't2']);
+            expect(view.inactiveThreads).toEqual(['t1', 't3']);
+            expect(view.invalidThreads?.map((row) => row.id)).toEqual(['t2']);
+
+            // A later open/resync ships t3 live and unmarked. It must return even though the old
+            // ledger still names it; the roster row, not ledger membership alone, decides revival.
+            rosterPage.items = [
+                ...threads,
+                { ...retired, inactive: undefined, inactive_at: undefined }
+            ];
+            const reopened = await openSession('s1', { visibleTurns: 0 });
+
+            expect(reopened.threadViews?.map((row) => row.id)).toEqual(['t1', 't2', 't3']);
+            expect(reopened.inactiveThreads).toEqual(['t1', 't3']);
+        } finally {
+            rosterPage.items = originalItems;
+            if (originalInactive === undefined) delete session.inactive_thread_ids;
+            else session.inactive_thread_ids = originalInactive;
+        }
+    });
+
     it('asks for older history only when the reader asks, from the issued cursor', async () => {
         const view = await openSession('s1');
         calls = [];

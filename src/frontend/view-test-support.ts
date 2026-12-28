@@ -248,7 +248,8 @@ const rosterOf = (snapshot: SessionSnapshot): SessionThreadView[] | undefined =>
     const threads = Array.isArray(snapshot.threads) ? (snapshot.threads as unknown as SessionThread[]) : undefined;
     if (threads === undefined || threads.length === 0) return undefined;
 
-    return threads.map((thread) => {
+    return threads
+        .map((thread) => {
         const messages = Array.isArray(thread.messages) ? thread.messages : [];
         const last = messages[messages.length - 1] as { content?: unknown } | undefined;
         const preview = typeof last?.content === 'string' ? last.content.slice(0, 200) : undefined;
@@ -258,6 +259,8 @@ const rosterOf = (snapshot: SessionSnapshot): SessionThreadView[] | undefined =>
             agent: thread.agent,
             origin: thread.origin ?? 'host',
             status: thread.status ?? 'idle',
+            ...(thread.inactive === undefined ? {} : { inactive: thread.inactive }),
+            ...(thread.inactiveAt === undefined ? {} : { inactiveAt: thread.inactiveAt }),
             sequence: thread.sequence,
             ...(thread.ownerThreadId === undefined ? {} : { ownerThreadId: thread.ownerThreadId }),
             ...(thread.label === undefined ? {} : { label: thread.label }),
@@ -271,7 +274,8 @@ const rosterOf = (snapshot: SessionSnapshot): SessionThreadView[] | undefined =>
             ...(preview === undefined ? {} : { preview }),
             hasTranscript: messages.length > 0
         };
-    });
+        })
+        .filter((thread) => thread.inactive !== true);
 };
 
 // A complete `SessionView` for a raw snapshot: every recorded turn folded by the server's own
@@ -292,6 +296,13 @@ export const viewOf = (
     }
 
     const roster = rosterOf(snapshot);
+    const retainedThreads = Array.isArray(snapshot.threads) ? snapshot.threads : [];
+    const inactiveThreads = [
+        ...new Set<string>([
+            ...(Array.isArray(snapshot.inactiveThreads) ? snapshot.inactiveThreads : []),
+            ...retainedThreads.filter((thread) => thread.inactive === true).map((thread) => thread.id)
+        ])
+    ];
     const invalidThreads = Array.isArray(snapshot.invalidThreads)
         ? (snapshot.invalidThreads as SessionInvalidThread[])
         : undefined;
@@ -302,6 +313,7 @@ export const viewOf = (
 
     return {
         ...header,
+        ...(inactiveThreads.length === 0 ? {} : { inactiveThreads }),
         turns: rows,
         displays,
         ...(roster === undefined ? {} : { threadViews: roster }),
@@ -1112,6 +1124,9 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
             ...(snapshot.lastError === undefined ? {} : { last_error: snapshot.lastError }),
             turn_count: (snapshot.turns ?? []).length,
             thread_count: threads.length,
+            ...(Array.isArray(snapshot.inactiveThreads) && snapshot.inactiveThreads.length > 0
+                ? { inactive_thread_ids: [...snapshot.inactiveThreads] }
+                : {}),
             revision: snapshot.revision ?? 1,
             definition_revision: 1,
             agent_models: snapshot.agentModels ?? {},
@@ -1171,10 +1186,17 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
 
     // A compact roster row -> the canonical `ThreadSummary`: transcript SIGNALS in
     // snake_case, never the committed messages.
-    const threadSummaryOf = (row: Record<string, unknown>): Record<string, unknown> => ({        id: row.id,
+    const threadSummaryOf = (row: Record<string, unknown>): Record<string, unknown> => ({
+        id: row.id,
         agent: row.agent,
         origin: row.origin ?? 'agent',
         status: row.status ?? 'idle',
+        // Keep the retained-row marker on noncanonical compact projections. The canonical page
+        // filters the row below, while the session header carries the same id as deletion evidence.
+        ...(row.inactive === undefined ? {} : { inactive: row.inactive }),
+        ...(row.inactive_at === undefined && row.inactiveAt === undefined
+            ? {}
+            : { inactive_at: row.inactive_at ?? row.inactiveAt }),
         sequence: row.sequence ?? 0,
         ...(row.ownerThreadId === undefined ? {} : { owner_thread_id: row.ownerThreadId }),
         ...(row.label === undefined ? {} : { label: row.label }),
@@ -2378,7 +2400,10 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
                     }))
             ];
 
-            return jsonOf(pageOf(page.map(threadSummaryOf), host.revision ?? 1));
+            // Match the canonical store: retained inactive rows are evidence for the header, not
+            // members of the visible page (and therefore cannot consume a cursor ordinal).
+            const visiblePage = page.filter((row) => (row as Record<string, unknown>).inactive !== true);
+            return jsonOf(pageOf(visiblePage.map(threadSummaryOf), host.revision ?? 1));
         }
 
         const actionsMatch = bare.match(/^\/sessions\/([^/]+)\/actions$/);
@@ -3719,6 +3744,16 @@ export const installHarnessStream = (options: HarnessStreamOptions = {}): Stream
     // opened the turn gets the same tolerant behaviour as a browser whose tile is closed,
     // and `frameOf` keeps the sequence counter of whichever subscription answers.
     const targetIdFor = (body: Record<string, unknown>): string | undefined => {
+        // A main-shell regression can address the thread observer explicitly. The optional
+        // top-level `thread_id` is a fixture-only routing hint; ordinary frames keep the
+        // session fallback above and the production wire remains unchanged.
+        if (body.kind === 'thread.upsert' && typeof body.thread_id === 'string') {
+            for (let index = subscriptions.length - 1; index >= 0; index -= 1) {
+                const sub = subscriptions[index] as { subscription_id?: string; scope?: string; thread_id?: string };
+                if (sub.scope === 'thread' && sub.thread_id === body.thread_id) return sub.subscription_id;
+            }
+        }
+
         if (body.kind === 'display.ops') {
             const turnId = body.turn_id;
 

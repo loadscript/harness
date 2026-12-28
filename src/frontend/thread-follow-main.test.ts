@@ -61,6 +61,8 @@ type ThreadFixture = {
     ownerThreadId?: string;
     invocationIds?: string[];
     messages: { role: string; content: string }[];
+    inactive?: boolean;
+    inactiveAt?: number;
 };
 
 // turn-1's run: the root answer, plus a delegation whose child invocation (`inv-b`) is
@@ -149,6 +151,12 @@ const flush = async (ms = 40): Promise<void> => {
 
 const installLiveStream = (options: HarnessStreamOptions): Promise<StreamDouble> =>
     import('./view-test-support').then((support) => support.installHarnessStream(options));
+
+// Resolve the adapter through the same post-reset module registry as the stream double.
+const invalidateFixture = async (): Promise<void> => {
+    const support = await import('./view-test-support');
+    support.bumpFixtureEpoch();
+};
 
 type Stub = {
     // The record the REST routes answer; a test mutates it to move the server WITHOUT
@@ -305,6 +313,24 @@ const childSelect = (threadId: string): HTMLButtonElement => {
 // (./main.ts `applyThreadRowPatch`, rendered by ui/turns.ts `.thread-name`).
 const rowName = (threadId: string): string | undefined =>
     childRow(threadId).querySelector<HTMLElement>('.thread-name')?.textContent;
+
+// Each explicit transcript open can stack a fresh dialog. Assertions must inspect the newest
+// authority, not an older dialog left in the DOM by an earlier open.
+const latestTranscriptDialog = (): HTMLElement => {
+    const dialogs = document.querySelectorAll<HTMLElement>('.thread-transcript-json');
+    const dialog = dialogs.item(dialogs.length - 1);
+    if (dialog === null) throw new Error('the retained thread transcript did not open');
+
+    return dialog;
+};
+
+const latestTranscriptEditor = (): HTMLTextAreaElement => {
+    const editors = document.querySelectorAll<HTMLTextAreaElement>('.thread-transcript-editor');
+    const editor = editors.item(editors.length - 1);
+    if (editor === null) throw new Error('the retained invalid transcript did not open for repair');
+
+    return editor;
+};
 
 // The roster row a `thread.upsert` frame carries (../shared/harness-api.ts
 // `ThreadSummary`): one conversation, `stopped`, with the transcript SIGNALS the
@@ -784,4 +810,230 @@ it('refuses a replayed older thread.upsert instead of regressing a settled row',
     await flush();
 
     expect(rowName('thread-b')).toBe('Settled helper');
+});
+
+// R3/main: the per-thread observer forwards the retained row too. The shell must hide it from
+// the visible roster immediately, while the ledger keeps the board's deletion evidence alive.
+it('hides an inactive thread-scope upsert and revives only a newer live row', async () => {
+    const stub = await stubServer(base());
+    await mount(stub);
+
+    childSelect('thread-b').click();
+    await flush();
+    expect(threadSubscribes(stub.stream).map((sub) => sub.thread_id)).toEqual(['thread-b']);
+
+    const inactive = {
+        ...summaryRowOf('thread-b'),
+        inactive: true,
+        inactive_at: 901
+    };
+    stub.stream.push({ kind: 'thread.upsert', thread: inactive, thread_id: 'thread-b', at: 900 });
+    await flush();
+
+    const deleted = childRow('thread-b');
+    expect(deleted.hidden).toBe(true);
+    expect(deleted.dataset.deleted).toBe('true');
+
+    // A replay from before the deletion is not a revival. The row-level mark and the document
+    // watermark both reject it without adding a permanent local tombstone.
+    stub.stream.push({ kind: 'thread.upsert', thread: summaryRowOf('thread-b'), thread_id: 'thread-b', at: 800 });
+    await flush();
+    expect(childRow('thread-b').hidden).toBe(true);
+
+    // A genuinely newer unmarked row is the server's revival word and becomes visible again.
+    stub.stream.push({ kind: 'thread.upsert', thread: summaryRowOf('thread-b'), thread_id: 'thread-b', at: 1000 });
+    await flush();
+    expect(childRow('thread-b').hidden).toBe(false);
+    expect(childRow('thread-b').dataset.deleted).toBeUndefined();
+    expect(rowName('thread-b')).toBe('Settled helper');
+});
+
+it('honors the deletion ledger on a cold canonical reopen', async () => {
+    const initial = base() as unknown as {
+        updatedAt: number;
+        threads: ThreadFixture[];
+        threadViews?: ThreadFixture[];
+        inactiveThreads?: string[];
+    };
+    initial.updatedAt = 1200;
+    initial.inactiveThreads = ['thread-b'];
+    initial.threadViews = initial.threads.filter((entry) => entry.id !== 'thread-b');
+
+    const stub = await stubServer(initial as unknown as SessionSnapshot);
+    await mount(stub);
+
+    expect(childRow('thread-b').hidden).toBe(true);
+    expect(childRow('thread-b').dataset.deleted).toBe('true');
+    expect(byClass('.tile-thread', 'span').textContent).toBe('Root');
+});
+
+// The raw export is retained state, not a second visible roster. A canonical reopen may omit
+// the soft-deleted row while the identified transcript and its raw messages remain available.
+it('retains raw transcript evidence across canonical resync and canonical revival', async () => {
+    const initial = base();
+    initial.turns = [
+        ...(initial.turns ?? []),
+        turn({
+            id: 'turn-b',
+            index: 1,
+            threadId: 'thread-b',
+            status: 'done',
+            updatedAt: T + 20,
+            events: [],
+            eventTimes: []
+        })
+    ];
+    const stub = await stubServer(initial);
+    await mount(stub);
+
+    childSelect('thread-b').click();
+    await flush();
+    const transcriptButton = childRow('thread-b').querySelector<HTMLButtonElement>('.transcript-open');
+    if (transcriptButton === null) throw new Error('missing the retained thread transcript action');
+    transcriptButton.click();
+    await flush();
+    await flush();
+    await flush();
+
+    const dialog = latestTranscriptDialog();
+    const before = JSON.parse(dialog.textContent ?? '{}') as {
+        thread: { id: string; messages: unknown };
+        turns: { id: string }[];
+    };
+    expect(before.thread.id).toBe('thread-b');
+    expect(before.turns.map((entry) => entry.id)).toEqual(['turn-b']);
+    expect(before.thread.messages).toEqual([
+        { role: 'user', content: 'count the words' },
+        { role: 'assistant', content: 'four words' }
+    ]);
+    const inactive = { ...summaryRowOf('thread-b'), inactive: true, inactive_at: 901 };
+    stub.stream.push({ kind: 'thread.upsert', thread: inactive, thread_id: 'thread-b', at: 900 });
+    await flush();
+
+    const afterPatchDialog = latestTranscriptDialog();
+    const afterPatch = JSON.parse(afterPatchDialog.textContent ?? '{}') as {
+        thread: { inactive?: boolean; inactiveAt?: number; messages: unknown };
+    };
+    expect(afterPatch.thread.inactive).toBe(true);
+    expect(afterPatch.thread.inactiveAt).toBe(901);
+    expect(afterPatch.thread.messages).toEqual(before.thread.messages);
+
+    const record = stub.current as unknown as {
+        updatedAt: number;
+        threads: ThreadFixture[];
+        turns: SessionTurn[];
+        threadViews?: ThreadFixture[];
+        inactiveThreads?: string[];
+    };
+    record.updatedAt = 1200;
+    record.inactiveThreads = ['thread-b'];
+    record.turns = record.turns.filter((entry) => entry.threadId !== 'thread-b');
+    record.threadViews = record.threads.filter((entry) => entry.id !== 'thread-b');
+    // Invalidate the adapter's memoized canonical reads without emitting a roster frame.
+    await invalidateFixture();
+    stub.stream.drop();
+    await runReconnect(stub);
+
+    expect(childRow('thread-b').hidden).toBe(true);
+    expect(childRow('thread-b').dataset.deleted).toBe('true');
+    const afterResyncDialog = latestTranscriptDialog();
+    const afterResync = JSON.parse(afterResyncDialog.textContent ?? '{}') as {
+        thread: { inactive?: boolean; messages: unknown };
+    };
+    expect(afterResync.thread.inactive).toBe(true);
+    expect(afterResync.thread.messages).toEqual(before.thread.messages);
+
+    // Reopening the identified transcript performs a fresh raw composition. The canonical
+    // roster is filtered, so the previously retained inactive row must be merged back rather
+    // than lost with the fresh response.
+    const resyncTranscriptButton = childRow('thread-b').querySelector<HTMLButtonElement>('.transcript-open');
+    if (resyncTranscriptButton === null) throw new Error('missing the resync transcript action');
+    resyncTranscriptButton.click();
+    await flush();
+    await flush();
+    await flush();
+    const afterFreshReadDialog = latestTranscriptDialog();
+    const afterFreshRead = JSON.parse(afterFreshReadDialog.textContent ?? '{}') as {
+        thread: { inactive?: boolean; messages: unknown };
+        turns: { id: string }[];
+    };
+    expect(afterFreshRead.thread.inactive).toBe(true);
+    expect(afterFreshRead.thread.messages).toEqual(before.thread.messages);
+    expect(afterFreshRead.turns.map((entry) => entry.id)).toEqual(['turn-b']);
+
+    // A newer canonical snapshot names the row live again, even if the old ledger id remains.
+    record.updatedAt = 1300;
+    record.threadViews = record.threads.map((entry) =>
+        entry.id === 'thread-b' ? { ...entry, inactive: undefined, inactiveAt: undefined } : entry
+    );
+    await invalidateFixture();
+    stub.stream.drop();
+    await runReconnect(stub);
+
+    expect(childRow('thread-b').hidden).toBe(false);
+    expect(childRow('thread-b').dataset.deleted).toBeUndefined();
+    const revivalTranscriptButton = childRow('thread-b').querySelector<HTMLButtonElement>('.transcript-open');
+    if (revivalTranscriptButton === null) throw new Error('missing the revival transcript action');
+    revivalTranscriptButton.click();
+    await flush();
+    await flush();
+    await flush();
+    const afterRevivalDialog = latestTranscriptDialog();
+    const afterRevival = JSON.parse(afterRevivalDialog.textContent ?? '{}') as {
+        thread: { inactive?: boolean; messages: unknown };
+        turns: { id: string }[];
+    };
+    expect(afterRevival.thread.inactive).toBeUndefined();
+    expect(afterRevival.thread.messages).toEqual(before.thread.messages);
+    expect(afterRevival.turns.map((entry) => entry.id)).toEqual(['turn-b']);
+});
+
+it('retains an invalid raw transcript when the canonical roster filters its row', async () => {
+    const initial = base();
+    initial.invalidThreads = [
+        { id: 'thread-b', agent: 'helper', error: 'broken transcript', messages: { broken: true } }
+    ];
+    const stub = await stubServer(initial);
+    await mount(stub);
+
+    childSelect('thread-b').click();
+    await flush();
+    const transcriptButton = childRow('thread-b').querySelector<HTMLButtonElement>('.transcript-open');
+    if (transcriptButton === null) throw new Error('missing the invalid transcript action');
+    transcriptButton.click();
+    await flush();
+    await flush();
+    await flush();
+
+    const expectedRaw = JSON.stringify({ broken: true }, null, 2);
+    expect(latestTranscriptEditor().value).toBe(expectedRaw);
+
+    const inactive = { ...summaryRowOf('thread-b'), inactive: true, inactive_at: 901 };
+    stub.stream.push({ kind: 'thread.upsert', thread: inactive, thread_id: 'thread-b', at: 900 });
+    await flush();
+    expect(childRow('thread-b').hidden).toBe(true);
+
+    const record = stub.current as unknown as {
+        updatedAt: number;
+        threads: ThreadFixture[];
+        threadViews?: ThreadFixture[];
+        inactiveThreads?: string[];
+        invalidThreads?: SessionSnapshot['invalidThreads'];
+    };
+    record.updatedAt = 1200;
+    record.inactiveThreads = ['thread-b'];
+    record.threadViews = record.threads.filter((entry) => entry.id !== 'thread-b');
+    // The canonical invalid-record projection is filtered with the roster too. The prior raw
+    // authority, not this response, is what must retain the unreadable value.
+    record.invalidThreads = [];
+    await invalidateFixture();
+
+    const freshButton = childRow('thread-b').querySelector<HTMLButtonElement>('.transcript-open');
+    if (freshButton === null) throw new Error('missing the fresh invalid transcript action');
+    freshButton.click();
+    await flush();
+    await flush();
+    await flush();
+
+    expect(latestTranscriptEditor().value).toBe(expectedRaw);
 });

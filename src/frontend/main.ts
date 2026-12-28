@@ -210,7 +210,12 @@ import {
     // T3: the invalid-transcript roster is DERIVED from the roster rows (an unreadable
     // transcript is a property of the row), so a single-row patch re-derives it exactly the
     // way `openSession` does.
+    inactiveThreadLedgerOf,
     invalidThreadsOf,
+    transcriptPayloadReadFailed,
+    transcriptReadFailureMarker,
+    transcriptRowReadFailed,
+    visibleThreadRowsOf,
     type ThreadRow
 } from './view-api';
 import {
@@ -1052,6 +1057,9 @@ type LazyDisplayBinding = {
     // The read above landed: the shell repaints that ONE tile from the compiled
     // document so the card mounts with its recorded options.
     actionHydrated?: (turnId: string) => void;
+    // Transcript bytes for section screenshot inspectors and the latest-image dialog.
+    // The board tries its cached document first and refreshes on a miss or stale selection.
+    loadTranscript?: (input: { threadId: string; refresh: boolean }) => Promise<ThreadTranscriptPayload | undefined>;
 };
 
 // R8 re-introduces per-thread actions on the EXPANDED thread surfaces themselves
@@ -1146,6 +1154,7 @@ const createView = (
         ...(saveTranscript === undefined ? {} : { saveThreadTranscript: saveTranscript }),
         ...(loadDetail === undefined ? {} : { loadStepDetail: loadDetail }),
         ...(loadBlock === undefined ? {} : { loadBlockDetail: loadBlock }),
+        loadThreadTranscript: (input) => lazy?.loadTranscript?.(input) ?? Promise.resolve(undefined),
         // The prompt copy's ONE lazy read: a compiled row carries only
         // `promptPreview`, so the verbatim task text of a loaded turn is the
         // identified turn route, paid only when the reader presses that prompt's
@@ -6028,6 +6037,17 @@ phoneMedia?.addEventListener?.('change', (event) => {
 // Instances and selection state
 // ---------------------------------------------------------------------------
 
+// S4 transcript publication is scoped to ONE loader/session. `published` is the
+// last successfully applied request token and payload for each thread. Pending
+// requests do not advance it: an older response may publish while a newer request
+// is still in flight, and a failed request never erases the accepted watermark.
+type TranscriptPublication = {
+    sessionId: string;
+    epoch: number;
+    nextToken: number;
+    published: Map<string, { token: number; payload: ThreadTranscriptPayload }>;
+};
+
 type Instance = {
     descriptor: HarnessDescriptor;
     view: View;
@@ -6216,7 +6236,11 @@ type Instance = {
     // generation-guarded, ./view-api.ts). Rebuilt when the instance points at another
     // session, and invalidated whenever the realtime plane loses its position, so a
     // document read before an outage is never painted after it.
-    transcripts?: { sessionId: string; loader: ThreadTranscriptLoader };
+    transcripts?: {
+        sessionId: string;
+        loader: ThreadTranscriptLoader;
+        publication: TranscriptPublication;
+    };
     // T3 (R1): set while a LOAD is being applied. A loaded conversation starts with every
     // card collapsed (`collapseForLoad`, T21 R22), but the board's own first-content rule
     // opens the newest surface inside `applyView` — following it during that window would
@@ -6837,7 +6861,13 @@ const ensureInstance = (descriptor: HarnessDescriptor): Instance => {
         followThreads: (threadIds, sessionId) => syncThreadFollow(instance, threadIds, sessionId),
         requestFor: (step) => actionRequestForStep(instance, step),
         loadRequest: (step) => loadActionRequestFor(instance, step),
-        actionHydrated: (turnId) => repaintActionCard(instance, turnId)
+        actionHydrated: (turnId) => repaintActionCard(instance, turnId),
+        loadTranscript: ({ threadId, refresh }) => {
+            const sessionId = instance.sessionId;
+            if (sessionId === undefined) return Promise.resolve(undefined);
+            const loader = transcriptLoaderFor(instance, sessionId);
+            return refresh ? loader.refresh(threadId) : loader.load(threadId);
+        }
     });
 
     instances.set(descriptor.name, instance);
@@ -14500,27 +14530,100 @@ const stopTurnFlow = (instance: Instance): void => {
 // instance moves to another session (thread ids and documents are minted inside ONE
 // conversation), reused otherwise, so a repaint never re-creates the cache and a switch
 // never paints another conversation's document.
+const createTranscriptPublication = (sessionId: string): TranscriptPublication => ({
+    sessionId,
+    epoch: 0,
+    nextToken: 0,
+    published: new Map<string, { token: number; payload: ThreadTranscriptPayload }>()
+});
+
+// Dropping a loader must also drop its request ordering. Keep `nextToken`
+// monotonic: an old settlement can never collide with a token allocated after
+// a drop/reconnect, even when the same thread id returns.
+const resetTranscriptPublication = (publication: TranscriptPublication): void => {
+    publication.epoch += 1;
+    publication.published.clear();
+};
+
+const beginLoaderTranscriptPublication = (publication: TranscriptPublication, _threadId: string): number =>
+    ++publication.nextToken;
+
+// Every shell session bind passes through one of these paths. Invalidate a loader
+// owned by the previous id even when the next id is the same string after A→B→A.
+const invalidateTranscriptPublicationForBind = (instance: Instance, sessionId: string): void => {
+    const held = instance.transcripts;
+    if (held === undefined || held.sessionId === sessionId) return;
+    instance.resyncGeneration += 1;
+    held.loader.invalidate();
+    resetTranscriptPublication(held.publication);
+    instance.transcripts = undefined;
+};
+
+const transcriptPublicationIsCurrent = (
+    instance: Instance,
+    sessionId: string,
+    publication: TranscriptPublication,
+    epoch: number
+): boolean =>
+    instance.sessionId === sessionId &&
+    instance.transcripts?.publication === publication &&
+    publication.sessionId === sessionId &&
+    publication.epoch === epoch;
+
 const transcriptLoaderFor = (instance: Instance, sessionId: string): ThreadTranscriptLoader => {
     const held = instance.transcripts;
 
     if (held !== undefined && held.sessionId === sessionId) return held.loader;
+    // A session change retires the old queue even when the next session reuses the
+    // same thread ids. Invalidate before dropping it so late reads settle as stale.
+    held?.loader.invalidate();
+    if (held !== undefined) resetTranscriptPublication(held.publication);
 
-    const loader = createThreadTranscriptLoader(sessionId, {
+    const publication = createTranscriptPublication(sessionId);
+    let loader: ThreadTranscriptLoader;
+    loader = createThreadTranscriptLoader(sessionId, {
         // Every document this queue reads — awaited or not — lands on the two surfaces
         // that render a conversation's committed messages: the board (its roster rows and
         // the roster-only focus panel) and the raw authority the transcript dialog quotes.
-        // Painting from here rather than from each caller is what keeps a re-read that the
-        // original waiter had already finished from being thrown away.
-        onResolved: (threadId, payload) => {
-            if (instance.sessionId !== sessionId) return;
+        // The request settlement is the S4 publication barrier: raw refreshes and loader
+        // reads allocate tokens from the same monotonic sequence.
+        onRequest: (threadId) => {
+            const token = beginLoaderTranscriptPublication(publication, threadId);
+            const owner = loader.generation();
+            const epoch = publication.epoch;
 
-            instance.snapshot = withThreadTranscript(instance.snapshot, threadId, payload);
-            instance.view.setThreadTranscript(threadId, payload);
-            instance.view.setSessionSnapshot(instance.snapshot);
+            return (payload) => {
+                // Failure/cancellation is not a publication. In particular, do not
+                // erase the last accepted token: an older raw response must still be
+                // rejected after a newer loader request fails.
+                // A transport failure is not a confirmed invalid document and must
+                // not advance the watermark or replace a newer readable payload.
+                if (payload === undefined || transcriptPayloadReadFailed(payload)) return;
+                // The loader identity and generation are the S2 A→B→A guard. The
+                // publication identity additionally prevents a reset/reconnected queue
+                // from accepting a settlement allocated before that reset.
+                if (
+                    !transcriptPublicationIsCurrent(instance, sessionId, publication, epoch) ||
+                    instance.transcripts?.loader !== loader ||
+                    loader.generation() !== owner
+                ) {
+                    return;
+                }
+
+                const lastPublished = publication.published.get(threadId)?.token ?? 0;
+                // Earlier completions are valid while a newer request is pending.
+                // Once a newer payload has published, an older token is stale.
+                if (token < lastPublished) return;
+
+                publication.published.set(threadId, { token: Math.max(lastPublished, token), payload });
+                instance.snapshot = withThreadTranscript(instance.snapshot, threadId, payload);
+                instance.view.setThreadTranscript(threadId, payload);
+                instance.view.setSessionSnapshot(instance.snapshot);
+            };
         }
     });
 
-    instance.transcripts = { sessionId, loader };
+    instance.transcripts = { sessionId, loader, publication };
 
     return loader;
 };
@@ -14529,6 +14632,26 @@ const transcriptLoaderFor = (instance: Instance, sessionId: string): ThreadTrans
 // the document. The compact wire never carries messages (./ui/threads.ts:89-104), so a
 // per-thread read would otherwise be the only row with content and every thread the
 // reader opened EARLIER would lose its bytes from the lossless JSON.
+const withThreadMessages = (
+    previous: SessionSnapshot | undefined,
+    threadId: string,
+    messages: unknown,
+    present = true
+): SessionSnapshot | undefined => {
+    if (previous === undefined || !Array.isArray(previous.threads)) return previous;
+
+    return {
+        ...previous,
+        threads: previous.threads.map((row) => {
+            if (row.id !== threadId) return row;
+            const next = { ...row } as unknown as { messages?: unknown };
+            if (present) next.messages = messages;
+            else delete next.messages;
+            return next as unknown as SessionThread;
+        })
+    } as SessionSnapshot;
+};
+
 const withThreadTranscript = (
     previous: SessionSnapshot | undefined,
     threadId: string | undefined,
@@ -14538,14 +14661,41 @@ const withThreadTranscript = (
     // was (T5 R3 — a transcript/export document exists only after the reader asked for one),
     // and the board renders the conversation from the transcript payload above.
     if (threadId === undefined || payload === undefined) return previous;
-    if (previous === undefined || !Array.isArray(previous.threads)) return previous;
+    const withMessages = withThreadMessages(previous, threadId, payload.messages);
+    if (withMessages === undefined) return withMessages;
 
-    return {
-        ...previous,
-        threads: previous.threads.map((row) =>
-            row.id === threadId ? ({ ...row, messages: payload.messages } as unknown as SessionThread) : row
-        )
-    } as SessionSnapshot;
+    const readable = payload.invalid === undefined && Array.isArray(payload.messages);
+    if (readable) {
+        // A confirmed readable transcript clears only this thread's stale verdict;
+        // invalid records for other threads (including nameless legacy records) stay.
+        const invalidThreads = previous?.invalidThreads?.filter((record) => record.id !== threadId);
+        return invalidThreads === undefined ? withMessages : ({ ...withMessages, invalidThreads } as SessionSnapshot);
+    }
+    // An incomplete/non-array response without an invalid verdict is not proof of
+    // recovery. Preserve the previous verdict until a confirmed response arrives.
+    if (payload.invalid === undefined) return withMessages;
+
+    // The raw authority must carry the same stored invalid value as the roster
+    // payload. A concurrent raw/loader refresh can otherwise install an invalid
+    // verdict with `messages: undefined` before the loader supplies the exact bytes.
+    let messages: unknown;
+    try {
+        messages = JSON.parse(payload.invalid.raw) as unknown;
+    } catch {
+        messages = payload.invalid.raw;
+    }
+    const label = previous?.threads?.find((row) => row.id === threadId)?.label;
+    const invalidThreads = [
+        ...(previous?.invalidThreads ?? []).filter((record) => record.id !== threadId),
+        {
+            id: threadId,
+            ...(label === undefined ? {} : { label }),
+            agent: payload.agent,
+            error: payload.invalid.error,
+            messages
+        }
+    ];
+    return { ...withMessages, invalidThreads } as SessionSnapshot;
 };
 
 // Releases EVERY thread subscription this card holds (a session switch, a delete, a
@@ -14693,11 +14843,285 @@ const recoverAfterDrop = (instance: Instance, sessionId: string): void => {
 
     const held = instance.transcripts;
 
-    if (held !== undefined && held.sessionId === sessionId) held.loader.invalidate();
+    if (held !== undefined && held.sessionId === sessionId) {
+        held.loader.invalidate();
+        resetTranscriptPublication(held.publication);
+    }
 
     for (const threadId of instance.view.followedThreads()) {
         void transcriptLoaderFor(instance, sessionId).refresh(threadId);
     }
+};
+
+// Repeated raw/canonical merges union the same durable id from several projections. Deduplicate
+// the input ledger as well as row markers so reconciliation cannot grow `inactiveThreads` on every
+// accepted frame; revival still depends on the live row, never on ledger length.
+const inactiveLedgerOf = (
+    inactiveThreads: readonly string[] | undefined,
+    rows: readonly ThreadRow[]
+): string[] | undefined => inactiveThreadLedgerOf([...new Set(inactiveThreads ?? [])], rows);
+
+// External soft deletion is evidence, not a local tombstone. Retain every ledger the instance
+// already holds, plus deleted entries learned from earlier rosters and markers on retained rows.
+// A later live row may revive any of these ids through sessionThreadsOf's row-first precedence.
+const retainedInactiveThreadIds = (instance: Instance): string[] | undefined => {
+    const ids = [
+        ...(instance.compiled?.inactiveThreads ?? []),
+        ...(instance.snapshot?.inactiveThreads ?? []),
+        ...instance.threads.filter((entry) => entry.deleted === true).map((entry) => entry.id)
+    ];
+    const rows = [
+        ...((instance.compiled?.threadViews ?? []) as unknown as ThreadRow[]),
+        ...((instance.compiled?.threads ?? []) as unknown as ThreadRow[]),
+        ...((instance.snapshot?.threads ?? []) as unknown as ThreadRow[]),
+        ...((instance.snapshot as (SessionSnapshot & { threadViews?: ThreadRow[] }) | undefined)?.threadViews ?? [])
+    ];
+
+    return inactiveLedgerOf(ids, rows);
+};
+
+// Normalize only the visible compact projection. Raw `threads` stay intact for lossless export;
+// the ledger is unioned with prior evidence so a snapshot that omits the ledger cannot resurrect
+// a row the instance already knows was soft-deleted.
+const normalizeSessionThreadViews = (
+    session: SessionView,
+    retained: readonly string[] | undefined
+): SessionView => {
+    const compact = Array.isArray(session.threadViews)
+        ? [...(session.threadViews as unknown as ThreadRow[])]
+        : undefined;
+    const raw = Array.isArray(session.threads) ? [...(session.threads as unknown as ThreadRow[])] : undefined;
+    const inactiveThreads = inactiveLedgerOf(
+        [...(retained ?? []), ...(session.inactiveThreads ?? [])],
+        [...(raw ?? []), ...(compact ?? [])]
+    );
+
+    return {
+        ...session,
+        ...(compact === undefined ? {} : { threadViews: visibleThreadRowsOf(compact) as unknown as SessionView['threadViews'] }),
+        ...(inactiveThreads === undefined ? {} : { inactiveThreads })
+    };
+};
+
+// Merge one incoming row into a retained raw row without losing its transcript messages. A live
+// row clears the structural inactive marker; an absent incoming row is marked inactive only when
+// the deletion ledger explicitly names it (roster absence alone is not deletion evidence).
+const mergeRetainedThreadRow = <T extends { id: string; inactive?: boolean; inactiveAt?: number }>(
+    retained: T,
+    incoming: ThreadRow | undefined,
+    inactive: boolean
+): T => {
+    if (incoming === undefined) return inactive ? { ...retained, inactive: true } : retained;
+
+    const merged = { ...retained, ...incoming } as T;
+    if (incoming.inactive !== true) {
+        delete merged.inactive;
+        // A live row is the newer word even when the old ledger still names its id. Do not
+        // leave a stale inactive_at beside the cleared structural marker.
+        if (incoming.inactiveAt === undefined) delete merged.inactiveAt;
+    }
+    if (incoming.inactiveAt !== undefined) merged.inactiveAt = incoming.inactiveAt;
+
+    // A new identified document result supersedes an earlier transport failure.
+    // Compact patches have no messages property and therefore leave that outcome
+    // untouched until the next document read actually arrives.
+    if (
+        Object.prototype.hasOwnProperty.call(incoming, 'messages') &&
+        !transcriptRowReadFailed(incoming)
+    ) {
+        delete (merged as unknown as { [transcriptReadFailureMarker]?: unknown })[transcriptReadFailureMarker];
+    }
+
+    return merged;
+};
+
+// Keep the raw export's retained records and messages, while reconciling its compact projection
+// and deletion ledger with the newest canonical rows. This is shared by row patches and whole
+// canonical snapshots so neither path can reintroduce an inactive row as live raw evidence.
+export const reconcileRawSnapshot = (
+    snapshot: SessionSnapshot,
+    incomingRows: readonly ThreadRow[],
+    inactiveThreads: readonly string[] | undefined,
+    retainedSnapshot?: SessionSnapshot,
+    excludedThreadIds: ReadonlySet<string> = new Set<string>(),
+    excludedTurnIds: ReadonlySet<string> = new Set<string>()
+): SessionSnapshot => {
+    type RawThreadRow = { id: string; inactive?: boolean; inactiveAt?: number; messages?: unknown };
+    type RawThreadView = NonNullable<SessionView['threadViews']>[number];
+    type RawSnapshotWithViews = SessionSnapshot & { threadViews?: RawThreadView[] };
+
+    const raw = snapshot as RawSnapshotWithViews;
+    const retained = retainedSnapshot as RawSnapshotWithViews | undefined;
+    const incomingById = new Map<string, ThreadRow>();
+    for (const row of incomingRows) {
+        const prior = incomingById.get(row.id);
+        // Raw identified rows arrive before their compact threadView. Spread by
+        // PROPERTY PRESENCE: compact lifecycle/display fields overwrite raw fields,
+        // while an absent compact `messages` property leaves the raw transcript (including
+        // an explicit []) intact. A present `messages: undefined` retains the legacy
+        // undefined/backfill behavior below.
+        if (prior === undefined) {
+            incomingById.set(row.id, row);
+            continue;
+        }
+        const merged = { ...prior, ...row } as ThreadRow & { messages?: unknown };
+        // Some compact adapters materialize `messages: undefined` instead of
+        // omitting the key. Treat that legacy spelling as absent for the raw
+        // transcript field, while leaving every other compact field authoritative.
+        if (
+            (row as ThreadRow & { messages?: unknown }).messages === undefined &&
+            (prior as ThreadRow & { messages?: unknown }).messages !== undefined
+        ) {
+            merged.messages = (prior as ThreadRow & { messages?: unknown }).messages;
+        }
+        incomingById.set(row.id, merged);
+    }
+    const failedIncomingThreadIds = new Set(
+        [...incomingById.values()]
+            .filter((row) => transcriptRowReadFailed(row))
+            .map((row) => row.id)
+    );
+
+    const retainedThreads = Array.isArray(retained?.threads) ? retained.threads : [];
+    const retainedById = new Map<string, RawThreadRow>();
+    for (const row of retainedThreads) retainedById.set(row.id, row);
+
+    // The header ledger and both raw projections are evidence. A live incoming row still wins in
+    // mergeRetainedThreadRow, so a stale ledger entry cannot make a revival look deleted.
+    const inactiveIds = new Set<string>([
+        ...(inactiveThreads ?? []),
+        ...(retained?.inactiveThreads ?? []),
+        ...incomingRows.filter((row) => row.inactive === true).map((row) => row.id),
+        ...retainedThreads.filter((row) => row.inactive === true).map((row) => row.id),
+        ...((retained?.threadViews ?? []).filter((row) => row.inactive === true).map((row) => row.id))
+    ]);
+    const liveIncomingThreadIds = new Set<string>(
+        incomingRows.filter((row) => row.inactive !== true).map((row) => row.id)
+    );
+
+    // A legacy compact row can omit messages and inherit the last identified read.
+    // An explicit empty array is instead fresh evidence: it must clear old bytes.
+    const withRetainedMessages = <T extends RawThreadRow>(current: T, prior: RawThreadRow | undefined): T => {
+        if (prior === undefined || !Array.isArray(prior.messages)) return current;
+        // Only legacy absence/undefined is eligible for backfill. An explicit empty
+        // array is authoritative fresh evidence and must not resurrect old images.
+        if (current.messages !== undefined) return current;
+
+        return { ...current, messages: prior.messages };
+    };
+    const merge = <T extends RawThreadRow>(current: T): T => {
+        const incoming = incomingById.get(current.id);
+        const incomingMessages = (incoming as RawThreadRow | undefined)?.messages;
+        // A compact/live patch has no message bytes and must retain the raw transcript. An explicit
+        // empty array is different: it is the newer transcript and must not be filled from history.
+        const preserveMessages =
+            incomingMessages === undefined || !Array.isArray(incomingMessages) || incomingMessages.length > 0;
+
+        const prior = retainedById.get(current.id);
+        const merged = mergeRetainedThreadRow(
+            preserveMessages ? withRetainedMessages(current, prior) : current,
+            incoming,
+            inactiveIds.has(current.id)
+        );
+        // If the incoming row explicitly carries `messages: undefined`, the spread
+        // above erases the backfill just performed. Reapply the legacy undefined
+        // fallback after merging; explicit [] never takes this branch.
+        return incomingMessages === undefined ? withRetainedMessages(merged, prior) : merged;
+    };
+
+    const baseThreads = Array.isArray(raw.threads) ? raw.threads : undefined;
+    const baseIds = new Set<string>((baseThreads ?? []).map((row) => row.id));
+    // A canonical roster page omits inactive rows. Append only the retained raw rows that the
+    // deletion ledger (or an incoming row) still names; unrelated hard removals stay removed.
+    const appended = retainedThreads.filter(
+        (row) =>
+            !baseIds.has(row.id) &&
+            !excludedThreadIds.has(row.id) &&
+            (inactiveIds.has(row.id) || incomingById.has(row.id) || row.inactive === true)
+    );
+    const threads =
+        baseThreads === undefined && appended.length === 0
+            ? undefined
+            : [
+                  ...(baseThreads ?? []).map((row) => merge(row)).filter((row) => !excludedThreadIds.has(row.id)),
+                  ...appended.map((row) => merge(row))
+              ];
+    const threadViews = Array.isArray(raw.threadViews)
+        ? raw.threadViews
+              .map((row) => merge(row))
+              .filter((row) => row.inactive !== true && !excludedThreadIds.has(row.id))
+        : undefined;
+
+    // A fresh raw composition can omit the turns and invalid value of a retained inactive row.
+    // Bring those records back while the row is deletion evidence (including a later live revival
+    // with a stale ledger entry); local hard-delete tombstones still win. Invalid placeholders are
+    // handled separately below so a genuinely revived, repaired row can clear them.
+    const incomingTurns = Array.isArray(raw.turns) ? raw.turns : [];
+    const incomingTurnIds = new Set<string>(incomingTurns.map((turn) => turn.id));
+    const retainedTurns = Array.isArray(retained?.turns) ? retained.turns : [];
+    const retainedInactiveTurns = retainedTurns.filter((turn) => {
+        const threadId = turnThreadIdOf(turn);
+        return (
+            threadId !== undefined &&
+            !incomingTurnIds.has(turn.id) &&
+            inactiveIds.has(threadId) &&
+            !excludedThreadIds.has(threadId) &&
+            !excludedTurnIds.has(turn.id)
+        );
+    });
+    const turns = [
+        ...incomingTurns.filter(
+            (turn) =>
+                !excludedTurnIds.has(turn.id) && !excludedThreadIds.has(turnThreadIdOf(turn) ?? '')
+        ),
+        ...retainedInactiveTurns
+    ];
+    if (retainedInactiveTurns.length > 0) turns.sort((left, right) => left.index - right.index);
+
+    const incomingInvalid = Array.isArray(raw.invalidThreads) ? raw.invalidThreads : [];
+    const retainedInvalid = Array.isArray(retained?.invalidThreads) ? retained.invalidThreads : [];
+    // A failed document read is not a new validity verdict. Preserve the retained
+    // invalid record (and its exact stored value) instead of letting the live raw
+    // row erase it; a genuine unreadable document still replaces it below.
+    const preservedIncomingInvalid = incomingInvalid.map((record) => {
+        if (!failedIncomingThreadIds.has(record.id)) return record;
+        return retainedInvalid.find((retained) => retained.id === record.id) ?? record;
+    });
+    const invalidThreads = [
+        ...preservedIncomingInvalid,
+        ...retainedInvalid.filter(
+            (record) =>
+                !incomingInvalid.some((incoming) => incoming.id === record.id) &&
+                (failedIncomingThreadIds.has(record.id) ||
+                    (!liveIncomingThreadIds.has(record.id) && inactiveIds.has(record.id)))
+        )
+    ];
+    if (invalidThreads.length > 1)
+        invalidThreads.sort((left, right) => (left.id ?? '').localeCompare(right.id ?? ''));
+
+    const retainedLedger = inactiveLedgerOf(
+        [...(raw.inactiveThreads ?? []), ...(retained?.inactiveThreads ?? [])],
+        [
+            ...incomingRows,
+            ...retainedThreads,
+            ...((retained?.threadViews ?? []) as unknown as ThreadRow[])
+        ] as unknown as ThreadRow[]
+    );
+    const ledger = inactiveLedgerOf(
+        [...(retainedLedger ?? []), ...(inactiveThreads ?? [])],
+        [...incomingRows, ...(threads ?? []), ...(threadViews ?? [])] as unknown as ThreadRow[]
+    );
+
+    return {
+        ...raw,
+        ...(threads === undefined ? {} : { threads }),
+        ...(threadViews === undefined ? {} : { threadViews }),
+        ...(Array.isArray(raw.turns) || Array.isArray(retained?.turns) ? { turns } : {}),
+        ...(Array.isArray(raw.invalidThreads) || Array.isArray(retained?.invalidThreads)
+            ? { invalidThreads }
+            : {}),
+        ...(ledger === undefined ? {} : { inactiveThreads: ledger })
+    } as SessionSnapshot;
 };
 
 // T3: one roster row moves — the reducer BOTH paths share: the session subscription's
@@ -14741,8 +15165,15 @@ const applyThreadRowPatch = (
         instance.snapshotMark !== undefined && instance.snapshotMark.sessionId === instance.sessionId
             ? instance.snapshotMark.at
             : undefined;
+    const rawDocument =
+        typeof instance.snapshot?.updatedAt === 'number' && Number.isFinite(instance.snapshot.updatedAt)
+            ? instance.snapshot.updatedAt
+            : undefined;
     const applied = instance.threadRowMarks?.get(threadId);
-    const floor = typeof applied === 'number' ? Math.max(applied, document ?? applied) : document;
+    const floors = [applied, document, rawDocument].filter(
+        (value): value is number => typeof value === 'number' && Number.isFinite(value)
+    );
+    const floor = floors.length === 0 ? undefined : Math.max(...floors);
 
     if (stamp !== undefined && floor !== undefined && Number.isFinite(stamp.at) && stamp.at < floor) return;
 
@@ -14760,22 +15191,47 @@ const applyThreadRowPatch = (
     if (index >= 0) rows[index] = row;
     else rows.push(row);
 
+    // Filter the visible projection, but retain the row's marker in the deletion ledger. A live
+    // row replaces an older inactive row without removing that ledger id: sessionThreadsOf gives
+    // the live row revival precedence, while an absent row remains a deleted placeholder.
+    const inactiveThreads = inactiveLedgerOf(retainedInactiveThreadIds(instance), rows);
+    const visibleRows = visibleThreadRowsOf(rows);
+
     if (view !== undefined) {
-        view.threadViews = rows as unknown as SessionView['threadViews'];
+        view.threadViews = visibleRows as unknown as SessionView['threadViews'];
+        if (inactiveThreads !== undefined) view.inactiveThreads = inactiveThreads;
         // An unreadable transcript is a PROPERTY OF THE ROW (./view-api.ts
-        // `invalidThreadsOf`), so the invalid roster is re-derived from the patched rows —
+        // `invalidThreadsOf`), so the invalid roster is re-derived from the visible rows —
         // the same rule `openSession` follows, never a second source of truth.
-        view.invalidThreads = invalidThreadsOf(rows) as unknown as SessionView['invalidThreads'];
+        view.invalidThreads = invalidThreadsOf(visibleRows) as unknown as SessionView['invalidThreads'];
         instance.store.setView(view);
     }
 
-    const entries = sessionThreadsOf(view ?? ({ threadViews: rows } as unknown as SessionView)).filter(
-        (entry) => !instance.threadTombstones.has(entry.id)
-    );
+    const rosterView =
+        view ??
+        ({
+            threadViews: visibleRows,
+            ...(inactiveThreads === undefined ? {} : { inactiveThreads })
+        } as unknown as SessionView);
+    const entries = sessionThreadsOf(rosterView).filter((entry) => !instance.threadTombstones.has(entry.id));
 
     instance.threads = entries;
     instance.view.setThreads(entries);
     if (view !== undefined) instance.view.setSessionView(view);
+
+    // An explicit raw export is retained state too: update its row marker/messages without
+    // dropping the record, and keep its compact roster and ledger coherent with the patch.
+    if (instance.snapshot !== undefined) {
+        instance.snapshot = reconcileRawSnapshot(
+            instance.snapshot,
+            rows,
+            inactiveThreads,
+            undefined,
+            instance.threadTombstones,
+            instance.turnTombstones
+        );
+        instance.view.setSessionSnapshot(instance.snapshot);
+    }
 
     // The applied mark moves with an APPLIED patch only — a refused (older) frame leaves
     // the newer mark in place, which is the whole point of the guard above.
@@ -14785,6 +15241,19 @@ const applyThreadRowPatch = (
         instance.threadRowMarks = marks;
 
         if ((marks.get(threadId) ?? Number.NEGATIVE_INFINITY) < stamp.at) marks.set(threadId, stamp.at);
+
+        // The same accepted frame also advances the document watermark. A queued canonical
+        // snapshot older than this row can no longer resurrect the row (or an inactive deletion)
+        // after the patch; equal/newer snapshots keep the established revival semantics.
+        const sessionId = instance.sessionId;
+        if (sessionId !== undefined) {
+            const current =
+                instance.snapshotMark?.sessionId === sessionId ? instance.snapshotMark.at : undefined;
+            instance.snapshotMark = {
+                sessionId,
+                at: Math.max(current ?? Number.NEGATIVE_INFINITY, stamp.at)
+            };
+        }
     }
 
     // A row that appears in the roster can make a conversation the reader is ALREADY
@@ -14894,6 +15363,7 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // (openSession/ensureSession), so the intended path always passes this guard.
     if (instance.sessionId !== undefined && instance.sessionId !== session.id) return;
 
+    invalidateTranscriptPublicationForBind(instance, session.id);
     instance.sessionId = session.id;
     // Answer routing: bind before reconciling so every card rendered from this
     // snapshot knows which session may answer it (cards from another one expire).
@@ -14926,6 +15396,10 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // record into its tile directly).
     if (stale) return;
 
+    // Canonical snapshots use the same visible/ledger split as row patches. Retain prior deletion
+    // evidence across a snapshot that omits it; a genuinely newer live row still revives through
+    // sessionThreadsOf's established row-first rule.
+    session = normalizeSessionThreadViews(session, retainedInactiveThreadIds(instance));
     markSnapshot(instance, session);
 
     // --- deletion tombstones (S3) ---------------------------------------
@@ -14945,13 +15419,30 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // and its turns/descendants go with it. A stale answer never reaches this code,
     // so it can neither learn a phantom deletion nor drop a newer turn (N2).
     const nextThreadIds = new Set(incomingThreads.map((entry) => entry.id));
+    const externallyDeletedThreadIds = new Set<string>([
+        ...(session.inactiveThreads ?? []),
+        ...instance.threads.filter((entry) => entry.deleted === true).map((entry) => entry.id),
+        ...incomingThreads.filter((entry) => entry.deleted === true).map((entry) => entry.id)
+    ]);
     for (const entry of instance.threads) {
-        if (!nextThreadIds.has(entry.id)) tombstoneThread(instance, entry.id, instance.threads);
+        // A retained soft-delete marker is not a permanent local tombstone. The board's deletion
+        // ledger hides it and a later live row can revive it; only genuinely removed live rows
+        // enter the local hard-delete tombstone set.
+        if (!nextThreadIds.has(entry.id) && entry.deleted !== true) {
+            tombstoneThread(instance, entry.id, instance.threads);
+        }
     }
 
     const nextTurnIds = new Set(incomingTurns.map((turn) => turn.id));
     for (const id of instance.records.keys()) {
-        if (!nextTurnIds.has(id)) instance.turnTombstones.add(id);
+        if (nextTurnIds.has(id)) continue;
+
+        const threadId = turnThreadIdOf(instance.records.get(id));
+        // Omitting turns from a soft-deleted conversation is visibility filtering, not permission
+        // to permanently tombstone them. Their records can return with a later live roster row.
+        if (threadId === undefined || !externallyDeletedThreadIds.has(threadId)) {
+            instance.turnTombstones.add(id);
+        }
     }
 
     // This snapshot is the newest one this instance has applied, so everything the
@@ -15081,6 +15572,20 @@ const applyView = (instance: Instance, session: SessionView): void => {
     syncThreadFollow(instance, instance.view.followedThreads());
 
     instance.view.setSessionView(session);
+    if (instance.snapshot !== undefined) {
+        const incomingRows = [
+            ...(Array.isArray(session.threads) ? (session.threads as unknown as ThreadRow[]) : []),
+            ...(Array.isArray(session.threadViews) ? (session.threadViews as unknown as ThreadRow[]) : [])
+        ];
+        instance.snapshot = reconcileRawSnapshot(
+            instance.snapshot,
+            incomingRows,
+            session.inactiveThreads,
+            undefined,
+            instance.threadTombstones,
+            instance.turnTombstones
+        );
+    }
     // The transcript dialog repaints from the newest authority the board holds: the
     // raw document after an explicit export read, the compiled rows otherwise.
     instance.view.setSessionSnapshot(instance.snapshot);
@@ -15135,6 +15640,60 @@ const applyView = (instance: Instance, session: SessionView): void => {
     instance.view.reveal();
 };
 
+// A raw composition is one work item with one request-begin token. It does not
+// claim or advance any thread until a response row is actually applied; failure,
+// cancellation, and stale watermark returns therefore leave every loader free to
+// publish independently.
+const beginRawTranscriptPublication = (publication: TranscriptPublication): number => ++publication.nextToken;
+
+const transcriptJson = (value: unknown, fallback: string): string => {
+    try {
+        return JSON.stringify(value) ?? fallback;
+    } catch {
+        return fallback;
+    }
+};
+
+// getRawSession retains the parsed messages but discards the per-thread payload
+// envelope. Rebuild the small payload needed by the board from the raw row, keeping
+// any invalid-document metadata that the raw session also carries.
+const rawTranscriptPayloadOf = (
+    row: { id: string; agent?: string; messages?: unknown; transcriptRevision?: number },
+    fallback: ThreadTranscriptPayload | undefined,
+    invalid: { error: string; messages: unknown } | undefined
+): ThreadTranscriptPayload | undefined => {
+    // A transport failure is not a transcript payload at all. Returning no
+    // candidate lets the caller restore the last published payload instead of
+    // treating the synthetic messages: [] as a fresh explicit empty document.
+    if (transcriptRowReadFailed(row)) return undefined;
+
+    // A confirmed readable array is newer evidence than any fallback invalid
+    // verdict. Preserve fallback invalid metadata only for an incomplete response
+    // or when this raw composition actually carries an invalid verdict.
+    const readable = invalid === undefined && Array.isArray(row.messages);
+    const invalidPayload = readable
+        ? undefined
+        : invalid === undefined
+          ? fallback?.invalid
+          : {
+                error: invalid.error,
+                raw: transcriptJson(invalid.messages, 'null'),
+                storedType: 'object' as const
+            };
+
+    return {
+        threadId: row.id,
+        agent: typeof row.agent === 'string' ? row.agent : (fallback?.agent ?? ''),
+        messages: row.messages,
+        raw: transcriptJson(row.messages, fallback?.raw ?? '[]'),
+        revision:
+            typeof row.transcriptRevision === 'number'
+                ? row.transcriptRevision
+                : (fallback?.revision ?? 0),
+        ...(invalidPayload === undefined ? {} : { invalid: invalidPayload })
+    };
+};
+
 // R7 explicit-open freshness, on the display wire (T5 R3). The board asks for ONE read
 // when the reader opens a transcript; every streamed frame is deliberately ignored for
 // this purpose. The answer is the RAW document the dialog quotes — the ONLY place a
@@ -15154,16 +15713,24 @@ const refreshTranscriptSnapshot = async (
 
     const instance = [...instances.values()].find((candidate) => candidate.sessionId === sessionId);
     if (instance === undefined) return undefined;
+    // A→B→A can reuse both the session id and thread ids. The per-instance
+    // resync generation is the bind intent captured before the first await.
+    const ownerGeneration = instance.resyncGeneration;
 
     try {
         const view = await getView(sessionId);
-        if (deletedSessions.has(sessionId) || instance.sessionId !== sessionId) return undefined;
+        if (
+            deletedSessions.has(sessionId) ||
+            instance.sessionId !== sessionId ||
+            instance.resyncGeneration !== ownerGeneration
+        ) {
+            return undefined;
+        }
 
         // Compiled first: the export's turn selection is derived from what the server
         // says exists NOW, so a turn another tab deleted is not fetched (and a newly
         // added one is not missed).
         applyView(instance, view);
-
         // T5 R1: the roster comes from the compact view (`threadViews`, no transcripts), which is
         // also what `applyView` installs — the raw `threads` roster is only present on an explicit
         // export read, and `sessionThreadsOf` prefers whichever this document carries.
@@ -15180,21 +15747,148 @@ const refreshTranscriptSnapshot = async (
         // page never opened exactly as it did before the lazy-thread work. What stayed
         // lazy is everything that is NOT an explicit export: a load reads no transcript at
         // all (R1), and an expanded card reads only its own conversation (R2).
-        const payload =
-            threadId === undefined ? undefined : await transcriptLoaderFor(instance, sessionId).refresh(threadId);
+        //
+        // Start the RAW composition alongside the loader refresh. Their begin tokens
+        // order publication against the last applied payload; a pending loader may still
+        // publish while raw is in flight, and a failed raw composition suppresses nothing.
+        const loader = transcriptLoaderFor(instance, sessionId);
+        const publication = instance.transcripts?.publication;
+        if (publication === undefined || publication.sessionId !== sessionId) return undefined;
+        const publicationEpoch = publication.epoch;
+        // Start the loader read first, then the raw composition without awaiting
+        // either. The caller awaits the loader before returning, not before raw
+        // reconciliation; pending work never becomes a publication watermark.
+        const loaderRequest =
+            threadId === undefined ? Promise.resolve(undefined) : loader.refresh(threadId);
+        const rawToken = beginRawTranscriptPublication(publication);
+        const sessionRequest = getRawSession(sessionId, [...ids]);
+        // Reconcile the raw answer as soon as it arrives; do not let an older
+        // loader read hold the fresh empty/raw image hostage.
+        const session = await sessionRequest;
+        if (
+            deletedSessions.has(sessionId) ||
+            instance.resyncGeneration !== ownerGeneration ||
+            !transcriptPublicationIsCurrent(instance, sessionId, publication, publicationEpoch)
+        ) {
+            return undefined;
+        }
 
-        const session = await getRawSession(sessionId, [...ids]);
-        if (deletedSessions.has(sessionId) || instance.sessionId !== sessionId) return undefined;
+        // A raw composition can finish after a newer row patch or canonical document. Refuse the
+        // strictly older response; equal stamps retain the established apply semantics.
+        const watermark =
+            instance.snapshotMark?.sessionId === sessionId ? instance.snapshotMark.at : undefined;
+        if (
+            typeof session.updatedAt === 'number' &&
+            Number.isFinite(session.updatedAt) &&
+            watermark !== undefined &&
+            session.updatedAt < watermark
+        ) {
+            // The caller must not repaint its dialog with this older raw authority. The newest
+            // compiled/raw reconciliation already owns the surface.
+            return undefined;
+        }
 
-        instance.snapshot = session;
-        instance.view.setSessionSnapshot(session);
+        const retainedSnapshot = instance.snapshot;
+        const rawRows = (Array.isArray(session.threads) ? session.threads : []) as unknown as {
+            id: string;
+            agent?: string;
+            messages?: unknown;
+            transcriptRevision?: number;
+        }[];
+        const invalidRows = (Array.isArray(session.invalidThreads) ? session.invalidThreads : []) as unknown as {
+            id: string;
+            error: string;
+            messages: unknown;
+        }[];
+        const acceptedRaw = new Map<string, ThreadTranscriptPayload>();
 
-        // The opened conversation also lands on the surfaces that render committed messages
-        // from the ROSTER row (the roster-only focus panel), which the compact document
-        // never carries.
-        if (threadId !== undefined) instance.view.setThreadTranscript(threadId, payload);
+        // A raw response competes by its request-begin token against the last
+        // SUCCESSFULLY PUBLISHED token, not against pending requests. A newer loader
+        // may still be in flight and may publish later; this raw response remains valid
+        // until that newer payload actually arrives.
+        for (const row of rawRows) {
+            if (typeof row.id !== 'string' || row.id.length === 0) continue;
+            if (!Object.prototype.hasOwnProperty.call(row, 'messages')) continue;
+            const published = publication.published.get(row.id);
+            if (rawToken < (published?.token ?? 0)) continue;
 
-        return session;
+            const invalid = invalidRows.find((record) => record.id === row.id);
+            const payload = rawTranscriptPayloadOf(row, published?.payload, invalid);
+            if (payload !== undefined) acceptedRaw.set(row.id, payload);
+        }
+
+        const rawWithViews = session as SessionSnapshot & { threadViews?: ThreadRow[] };
+        const incomingRows = [
+            ...(Array.isArray(session.threads) ? (session.threads as unknown as ThreadRow[]) : []),
+            ...(Array.isArray(rawWithViews.threadViews) ? rawWithViews.threadViews : [])
+        ];
+        // Merge the fresh composition with the latest retained raw authority. The canonical
+        // roster filters inactive rows, but their identified records and messages must survive.
+        let reconciled = reconcileRawSnapshot(
+            session,
+            incomingRows,
+            session.inactiveThreads,
+            retainedSnapshot,
+            instance.threadTombstones,
+            instance.turnTombstones
+        );
+
+        // Restore rows whose raw response lost the publication watermark race. Use the
+        // complete published payload so readable recovery also clears stale invalid
+        // metadata; retained bytes are only a fallback when no payload was published.
+        for (const row of rawRows) {
+            if (typeof row.id !== 'string' || row.id.length === 0) continue;
+            if (acceptedRaw.has(row.id)) continue;
+            const published = publication.published.get(row.id);
+            if (published !== undefined) {
+                reconciled = withThreadTranscript(reconciled, row.id, published.payload) ?? reconciled;
+                continue;
+            }
+            const retained = retainedSnapshot?.threads?.find((candidate) => candidate.id === row.id);
+            const messages = (retained as { messages?: unknown } | undefined)?.messages;
+            reconciled = withThreadMessages(reconciled, row.id, messages, messages !== undefined) ?? reconciled;
+        }
+
+        // Apply candidate payloads only when their rows survive reconciliation. This is
+        // the sole point at which a raw composition advances a thread's published token.
+        for (const [threadId, payload] of acceptedRaw) {
+            if (!reconciled.threads?.some((row) => row.id === threadId)) continue;
+            const lastPublished = publication.published.get(threadId)?.token ?? 0;
+            if (rawToken < lastPublished) continue;
+            reconciled = withThreadTranscript(reconciled, threadId, payload) ?? reconciled;
+            publication.published.set(threadId, { token: Math.max(lastPublished, rawToken), payload });
+        }
+        instance.snapshot = reconciled;
+        // The raw read is also a freshness authority; do not let an older queued document follow it.
+        markSnapshot(instance, session);
+        instance.view.setSessionSnapshot(instance.snapshot);
+
+        // Publish only rows present in the applied raw authority. Re-publishing the
+        // published payload for a stale row restores the newer loader/raw state rather
+        // than allowing the older raw composition to overwrite it.
+        const appliedThreadIds = new Set(reconciled.threads?.map((row) => row.id) ?? []);
+        for (const row of rawRows) {
+            if (typeof row.id !== 'string' || row.id.length === 0 || !appliedThreadIds.has(row.id)) continue;
+            const payload = publication.published.get(row.id)?.payload;
+            if (payload !== undefined) instance.view.setThreadTranscript(row.id, payload);
+        }
+
+        // Preserve the original caller timing: the loader has been allowed to settle,
+        // but its request-scoped settlement publishes only if it is still current.
+        // The raw reconciliation above has already installed the newer authority.
+        await loaderRequest;
+        if (
+            deletedSessions.has(sessionId) ||
+            instance.resyncGeneration !== ownerGeneration ||
+            !transcriptPublicationIsCurrent(instance, sessionId, publication, publicationEpoch)
+        ) {
+            return undefined;
+        }
+
+        // Return the SAME reconciled authority installed on the board. Returning the fresh
+        // composition here would let the dialog overwrite retained inactive rows with the
+        // canonical roster's filtered projection immediately after this function resolves.
+        return instance.snapshot;
     } catch {
         // A failed freshness read never invalidates what is already on screen.
         return undefined;
@@ -15409,7 +16103,17 @@ const saveThreadTranscriptFor = async (
         // and the transcript payload below is what the dialog repaints from.
     }
 
-    return result.transcript;
+    // The PUT answer is also a confirmed transcript publication. Install it in the
+    // board cache so a readable payload cached before the save cannot erase a new
+    // invalid verdict when the freshness view repaints the roster.
+    const transcript = result.transcript;
+    const nextSnapshot = withThreadTranscript(instance.snapshot, threadId, transcript);
+    if (nextSnapshot !== undefined) {
+        instance.snapshot = nextSnapshot;
+        instance.view.setSessionSnapshot(nextSnapshot);
+    }
+    instance.view.setThreadTranscript(threadId, transcript);
+    return transcript;
 };
 
 // ---------------------------------------------------------------------------
@@ -16111,6 +16815,11 @@ const releaseSessionState = (instance: Instance): void => {
     // conversation may reuse an id, and a mark left from the conversation being released
     // would refuse its first live patch.
     instance.threadRowMarks = undefined;
+    // Dropping the reference alone does not invalidate requests already in flight.
+    // Advance the old queue's generation so A→B→A cannot replay an A response into
+    // the new A queue merely because the session id is equal again.
+    instance.transcripts?.loader.invalidate();
+    if (instance.transcripts !== undefined) resetTranscriptPublication(instance.transcripts.publication);
     instance.transcripts = undefined;
 
     // T9 (R7): a pending lane pass belongs to the conversation being released — its reads
@@ -16292,6 +17001,7 @@ const openSession = async (id: string, options?: { stale?: () => boolean; automa
     // there is never reset by the click.
     const loadsFresh = target.sessionId !== id;
 
+    invalidateTranscriptPublicationForBind(target, id);
     target.sessionId = id;
     // T7b (R6): the per-agent TEXT and COLOUR caches belong to a conversation, not to a harness.
     // `loadHarnessConfiguration` refills them on the next explicit dialog open (a session reads
@@ -16762,6 +17472,7 @@ const ensureSession = async (instance: Instance): Promise<string> => {
         creatingSessions -= 1;
     }
 
+    invalidateTranscriptPublicationForBind(instance, session.id);
     instance.sessionId = session.id;
     // T3: bind the board to the id NOW, not at the first submit. Both callers can leave
     // this card with live work to answer: the `+` path adopts the record it just created,

@@ -25,6 +25,7 @@ import type {
 import { configureHarnessStream, harnessStream, resetHarnessStream } from './stream';
 import type { StreamSocket, StreamSocketFactory } from './stream';
 import { getRawSession, observeThread, observeView } from './view-shell';
+import { transcriptReadFailureMarker, transcriptRowReadFailed } from './view-api';
 import type { ViewStreamItem } from './view-shell';
 import type { ThreadRow } from './view-model';
 
@@ -224,7 +225,7 @@ const routeOf = (path: string): Response => {
 
     reads.push(path.split('?')[0] as string);
 
-    if (path === '/v1/harness/sessions/s1') return jsonOf({ session } satisfies { session: unknown });
+    if (path === '/v1/harness/sessions/s1') return jsonOf({ session: rawSession ?? session } satisfies { session: unknown });
     if (path === '/v1/harness/sessions/s1/turns?limit=25&order=desc') {
         const page: TurnSummaryPage = {
             limit: 25,
@@ -242,7 +243,7 @@ const routeOf = (path: string): Response => {
             next_cursor: null,
             observed_at: 2000,
             revision: 1,
-            items: [rosterRow]
+            items: rawRosterRows ?? [rosterRow]
         };
 
         return jsonOf(page);
@@ -273,7 +274,7 @@ const routeOf = (path: string): Response => {
             next_cursor: null,
             observed_at: 2000,
             revision: 1,
-            items: [rosterRow, helperRow]
+            items: rawRosterRows ?? [rosterRow, helperRow]
         };
 
         return jsonOf(page);
@@ -307,6 +308,12 @@ const routeOf = (path: string): Response => {
     if (path === '/v1/harness/sessions/s1/threads/t2/transcript/document') {
         return jsonOf(transcriptDocumentOf('t2', 'helper', [{ role: 'assistant', content: 'four words' }]));
     }
+    if (path === '/v1/harness/sessions/s1/threads/t3/transcript') {
+        return jsonOf({ transcript: transcriptMetadataOf('t3', 'helper', 1) });
+    }
+    if (path === '/v1/harness/sessions/s1/threads/t3/transcript/document') {
+        return jsonOf(transcriptDocumentOf('t3', 'helper', [{ role: 'assistant', content: 'retained' }]));
+    }
 
     throw new Error(`unstubbed request: ${path}`);
 };
@@ -325,6 +332,19 @@ const helperRow: ThreadSummary = {
     message_count: 1,
     has_transcript: true,
     preview: 'four words'
+};
+
+// Optional raw-export fixture overrides, reset by each regression's finally block. The ordinary
+// observer/export tests above continue to use the two live rows.
+let rawRosterRows: ThreadSummary[] | undefined;
+let rawSession: SessionResource | undefined;
+const retiredRow: ThreadSummary = {
+    ...helperRow,
+    id: 't3',
+    sequence: 2,
+    label: 'Retired',
+    inactive: true,
+    inactive_at: 123
 };
 
 const transcriptMetadataOf = (threadId: string, agent: string, messageCount: number) => ({
@@ -775,6 +795,47 @@ describe('observeView reconciliation', () => {
 
         controller.abort();
     });
+
+    it('re-reads instead of patching an inactive `thread.upsert` into the visible roster', async () => {
+        rawRosterRows = [rosterRow, retiredRow];
+        rawSession = { ...session, inactive_thread_ids: ['t3'] };
+
+        const probe = createProbe();
+        const clock = createClock();
+        const items: ViewStreamItem[] = [];
+        const controller = new AbortController();
+
+        try {
+            configureHarnessStream({ socketFactory: () => probe, schedule: clock.schedule });
+            void observeView('s1', (item) => items.push(item), controller.signal);
+            const subId = await openSession(probe);
+
+            probe.deliver({
+                type: 'update',
+                subscription_id: subId,
+                sequence: 1,
+                cursor: 'cur-1',
+                kind: 'thread.upsert',
+                at: 12,
+                thread: retiredRow
+            });
+            await settle();
+            await settle();
+
+            expect(items.map((item) => item.type)).toEqual(['view']);
+            const item = items[0];
+            if (item === undefined || item.type !== 'view') throw new Error('expected a reconciled view');
+            expect(item.view.threadViews?.map((row) => row.id)).toEqual(['t1']);
+            expect(item.view.inactiveThreads).toEqual(['t3']);
+            expect(reads.filter((path) => path === '/v1/harness/sessions/s1')).toEqual([
+                '/v1/harness/sessions/s1'
+            ]);
+        } finally {
+            controller.abort();
+            rawRosterRows = undefined;
+            rawSession = undefined;
+        }
+    });
 });
 
 // ---------------------------------------------------------------------------
@@ -817,6 +878,43 @@ describe('the lossless export read', () => {
         ]);
     });
 
+    it('propagates one document transport failure without losing another thread', async () => {
+        const canonicalFetch = globalThis.fetch;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+                if (String(input) === '/v1/harness/sessions/s1/threads/t1/transcript/document') {
+                    return Promise.resolve(
+                        new Response(JSON.stringify({ error: { message: 'document unavailable' } }), {
+                            status: 500,
+                            headers: { 'Content-Type': 'application/json' }
+                        })
+                    );
+                }
+                return canonicalFetch(input, init);
+            })
+        );
+
+        const document = await getRawSession('s1');
+        const first = document.threads?.[0];
+        const second = document.threads?.[1];
+        expect(first?.id).toBe('t1');
+        expect(second?.id).toBe('t2');
+        expect(first?.messages).toBeUndefined();
+        expect(transcriptRowReadFailed(first)).toBe(true);
+        expect(transcriptRowReadFailed(second)).toBe(false);
+        expect(second?.messages).toEqual([{ role: 'assistant', content: 'four words' }]);
+        expect(Object.getOwnPropertySymbols(first ?? {})).toEqual([transcriptReadFailureMarker]);
+
+        // The internal symbol is not part of the lossless JSON wire. The failed
+        // row has no fabricated messages array; the successful row remains intact.
+        const serialized = JSON.parse(JSON.stringify(document)) as {
+            threads: { id: string; messages?: unknown }[];
+        };
+        expect(serialized.threads[0]?.messages).toBeUndefined();
+        expect(serialized.threads[1]?.messages).toEqual([{ role: 'assistant', content: 'four words' }]);
+    });
+
     it('composes exactly the conversations it names, and a stale id costs no request', async () => {
         const document = await getRawSession('s1', ['u1'], ['t2', 'gone']);
 
@@ -841,6 +939,51 @@ describe('the lossless export read', () => {
             ['t1', []],
             ['t2', []]
         ]);
+    });
+
+    it('keeps inactive raw rows and transcripts while filtering the visible roster and ledger join', async () => {
+        rawRosterRows = [rosterRow, helperRow, retiredRow];
+        // t1 is live despite the stale ledger entry; t3 is the retained soft-deleted row.
+        rawSession = { ...session, inactive_thread_ids: ['t1', 't3'] };
+
+        try {
+            const document = await getRawSession('s1');
+            const visible = (document as unknown as { threadViews: { id: string }[] }).threadViews;
+
+            expect(threadRowsOf(document)).toEqual([
+                ['t1', [{ role: 'user', content: 'root prompt' }]],
+                ['t2', [{ role: 'assistant', content: 'four words' }]],
+                ['t3', [{ role: 'assistant', content: 'retained' }]]
+            ]);
+            expect(visible.map((row) => row.id)).toEqual(['t1', 't2']);
+            expect(document.inactiveThreads).toEqual(['t1', 't3']);
+            expect(document.threads?.[2]).toEqual({
+                id: 't3',
+                agent: 'helper',
+                origin: 'host',
+                status: 'idle',
+                inactive: true,
+                inactiveAt: 123,
+                sequence: 2,
+                label: 'Retired',
+                transcriptState: 'ok',
+                messageCount: 1,
+                hasTranscript: true,
+                preview: 'four words',
+                messages: [{ role: 'assistant', content: 'retained' }]
+            });
+            expect(transcriptRoutes()).toEqual([
+                '/v1/harness/sessions/s1/threads/t1/transcript',
+                '/v1/harness/sessions/s1/threads/t1/transcript/document',
+                '/v1/harness/sessions/s1/threads/t2/transcript',
+                '/v1/harness/sessions/s1/threads/t2/transcript/document',
+                '/v1/harness/sessions/s1/threads/t3/transcript',
+                '/v1/harness/sessions/s1/threads/t3/transcript/document'
+            ]);
+        } finally {
+            rawRosterRows = undefined;
+            rawSession = undefined;
+        }
     });
 });
 

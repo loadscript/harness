@@ -68,6 +68,7 @@
 //   - ./tools.ts                       — `createCodeBlock`, the line-numbered payload viewer
 
 import type { ContextBlock, StepDisplayState, TurnBlockDetail } from '../../shared/turn-display';
+import type { HarnessAttachment } from '../../types';
 // T7: the segment dialog is the ONE surface where a reader switches a segment in or out of
 // the prompt, and `./tools.ts:107` is the precedent for a `ui/` module holding its own
 // transport call: the tile may still INJECT a writer (the way it injects `loadBlockDetail`),
@@ -80,6 +81,7 @@ import { createTextCopyButton, openDialog } from './dialog';
 import type { DialogHandle } from './dialog';
 import { formatDuration } from './time';
 import { createCodeBlock, createPayloadViewer } from './tools';
+import { toolImagePreviewContent } from './preview';
 
 // The one transport, injected by the shell (../view-api.ts `getBlockDetail`) exactly like
 // `loadStepDetail`, so this module owns no network code of its own.
@@ -90,6 +92,13 @@ export type BlockDetailLoadInput = {
 };
 
 export type BlockDetailLoader = (input: BlockDetailLoadInput) => Promise<TurnBlockDetail>;
+
+// Image bytes are resolved at the dialog boundary, never added to TurnBlockDetail
+// or its base64-free payload cache. The tile supplies the current section/step join.
+export type BlockDetailImageLoader = (input: {
+    block: ContextBlock;
+    refresh: boolean;
+}) => Promise<HarnessAttachment | undefined>;
 
 export type BlockDetailStatus = 'cached' | 'loading' | 'full' | 'error' | 'unwired';
 
@@ -127,6 +136,8 @@ export type BlockDetailOptions = {
     sessionId?: string;
     /** The lazy route. Absent => the dialog reports it is unwired and asks for nothing. */
     load?: BlockDetailLoader;
+    /** Resolve an empty settled tool result's attached image without caching its bytes. */
+    loadImage?: BlockDetailImageLoader;
     /**
      * T7: the inclusion toggle's transport. Absent => `defaultInclusionWriter` above, which
      * is why the chip is a control only when the SERVER published an inclusion verdict —
@@ -149,6 +160,10 @@ export type BlockDetailDialog = {
      * settled block only repaints its facts, because its recorded text cannot change.
      */
     refresh: (block: ContextBlock) => void;
+    /** Re-resolve only the image half when a fresh transcript lands. */
+    refreshImage: () => void;
+    /** Invalidate an in-flight image answer without starting another request. */
+    invalidateImage: () => void;
     status: () => BlockDetailStatus;
 };
 
@@ -504,12 +519,38 @@ const looksLikeJson = (value: string): boolean => {
     return trimmed.startsWith('{') || trimmed.startsWith('[');
 };
 
+export type BlockDetailImagePresentation = {
+    attachment?: HarnessAttachment;
+    status?: 'idle' | 'loading' | 'ready' | 'unavailable';
+};
+
+// An empty result is a real settled answer, not a pending one. Keep its Copy payload
+// as the exact empty string while giving the eye an honest label and, when present,
+// the safe attached image instead of a blank code block.
+const createEmptyResultBody = (image: BlockDetailImagePresentation | undefined): HTMLElement => {
+    if (image?.attachment !== undefined) return toolImagePreviewContent(image.attachment, { emptyResult: true });
+
+    const note = document.createElement('p');
+    note.className = 'block-detail-note';
+    note.dataset.detail = image?.status === 'loading' ? 'loading' : 'empty';
+    note.textContent =
+        image?.status === 'loading'
+            ? 'empty text result · loading attached image…'
+            : image?.status === 'unavailable'
+              ? 'empty text result · image unavailable'
+              : 'empty text result';
+    return note;
+};
+
 /**
  * The panes for one answered block: per kind, and only the fields the record actually carries.
  * Exported because the tile re-paints an open dialog from a refreshed payload, and because the
  * pane layout is the part a reader navigates.
  */
-export const blockDetailPanesFor = (payload: BlockDetailPayload): HTMLElement[] => {
+export const blockDetailPanesFor = (
+    payload: BlockDetailPayload,
+    image?: BlockDetailImagePresentation
+): HTMLElement[] => {
     const panes: HTMLElement[] = [];
 
     if (payload.kind === 'tool') {
@@ -531,7 +572,8 @@ export const blockDetailPanesFor = (payload: BlockDetailPayload): HTMLElement[] 
         }
 
         const result = payload.result;
-        panes.push(createDetailPane('Result', 'result', createCodeBlock(result, undefined), () => result));
+        const body = result === '' ? createEmptyResultBody(image) : createCodeBlock(result, undefined);
+        panes.push(createDetailPane('Result', 'result', body, () => result));
 
         return panes;
     }
@@ -595,7 +637,7 @@ export const blockDetailCopyTextOf = (payload: BlockDetailPayload): string => {
  * modal showing bytes its turn no longer holds.
  */
 export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog => {
-    const { turnId, sessionId, load, returnFocus } = options;
+    const { turnId, sessionId, load, loadImage, returnFocus } = options;
 
     // T7: injected by the tile when it has one, otherwise this module's own transport. The
     // chip is only ever a button when the server published a verdict, so an unwired board
@@ -652,6 +694,11 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
     let payload: BlockDetailPayload | undefined;
     // Stale-response ticket: one increment per attempt, so only the LATEST answer paints.
     let ticket = 0;
+    // Image bytes have a separate ticket: a transcript refresh or a new block answer
+    // invalidates the old attachment without touching the text payload/cache.
+    let imageTicket = 0;
+    let imageAttachment: HarnessAttachment | undefined;
+    let imageStatus: NonNullable<BlockDetailImagePresentation['status']> = 'idle';
     let destroyed = false;
     // One inclusion write at a time: a double click would otherwise queue two writes of the
     // SAME flipped value and the second would land as a no-op against the first's receipt.
@@ -663,6 +710,7 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
 
         body.dataset.kind = block.kind;
         body.dataset.status = status;
+        body.dataset.image = imageStatus;
     };
 
     /**
@@ -772,7 +820,7 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
 
     const paintPanes = (): void => {
         if (payload !== undefined && (status === 'full' || status === 'cached')) {
-            panes.replaceChildren(...blockDetailPanesFor(payload));
+            panes.replaceChildren(...blockDetailPanesFor(payload, { attachment: imageAttachment, status: imageStatus }));
 
             return;
         }
@@ -803,6 +851,53 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
         panes.replaceChildren(note);
     };
 
+    // Resolve only the image half of a settled empty result. The text payload and
+    // its cache entry stay untouched; every response carries an image ticket so a
+    // newer block/transcript answer or a close wins over this request.
+    const requestImage = async (forceRefresh = false): Promise<void> => {
+        if (destroyed) return;
+        if (payload === undefined || payload.kind !== 'tool' || payload.result !== '' || !payload.settled) {
+            imageTicket += 1;
+            imageAttachment = undefined;
+            imageStatus = 'idle';
+            paintMeta();
+            paintPanes();
+            return;
+        }
+
+        const requestedPayload = payload;
+        if (loadImage === undefined) {
+            imageTicket += 1;
+            imageAttachment = undefined;
+            imageStatus = 'unavailable';
+            paintMeta();
+            paintPanes();
+            return;
+        }
+
+        const current = ++imageTicket;
+        imageAttachment = undefined;
+        imageStatus = 'loading';
+        paintMeta();
+        paintPanes();
+
+        try {
+            const attachment = await loadImage({ block: requestedPayload.block, refresh: forceRefresh });
+            if (destroyed || current !== imageTicket || payload !== requestedPayload) return;
+
+            imageAttachment = attachment;
+            imageStatus = attachment === undefined ? 'unavailable' : 'ready';
+            paintMeta();
+            paintPanes();
+        } catch {
+            if (destroyed || current !== imageTicket || payload !== requestedPayload) return;
+            imageAttachment = undefined;
+            imageStatus = 'unavailable';
+            paintMeta();
+            paintPanes();
+        }
+    };
+
     const paint = (): void => {
         paintMeta();
         paintPanes();
@@ -821,6 +916,9 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
         }
 
         const current = ++ticket;
+        imageTicket += 1;
+        imageAttachment = undefined;
+        imageStatus = 'idle';
         status = 'loading';
         message = '';
         paint();
@@ -848,6 +946,9 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
 
             status = 'full';
             paint();
+            // A freshly fetched block is newer than a possibly cached transcript;
+            // refresh its image bytes rather than trusting an older cached match.
+            void requestImage(true);
         } catch (error) {
             if (destroyed || current !== ticket) return;
 
@@ -867,6 +968,7 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
         onClose: () => {
             // A late answer must not resurrect a closed modal, and cannot move focus.
             destroyed = true;
+            imageTicket += 1;
         }
     });
 
@@ -881,6 +983,7 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
         block = cached.block;
         status = 'cached';
         paint();
+        void requestImage();
     } else if (load === undefined) {
         status = 'unwired';
         paint();
@@ -895,6 +998,7 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
         close: () => {
             destroyed = true;
             ticket += 1;
+            imageTicket += 1;
             handle?.close();
         },
         refresh: (next: ContextBlock) => {
@@ -920,8 +1024,21 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
             }
 
             // A settled block's recorded text cannot change; only its stamps/state figures can
-            // be re-stamped, and those live on the facts line.
+            // be re-stamped, and those live on the facts line. An empty result may nevertheless
+            // have gained its image descriptor, so resolve that half again.
             paint();
+            void requestImage(true);
+        },
+        refreshImage: () => {
+            void requestImage();
+        },
+        invalidateImage: () => {
+            if (destroyed) return;
+            imageTicket += 1;
+            imageAttachment = undefined;
+            imageStatus = payload?.kind === 'tool' && payload.result === '' && payload.settled ? 'unavailable' : 'idle';
+            paintMeta();
+            paintPanes();
         },
         status: () => status
     };

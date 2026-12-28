@@ -279,6 +279,10 @@ export const threadRowOf = (row: ThreadSummary | ThreadResource): ThreadRow => {
         agent: row.agent,
         origin: row.origin,
         status: row.status,
+        // Keep the soft-delete marker on identified/raw rows. The visible-roster helpers below
+        // filter it without confusing a stale ledger entry with a genuinely revived live row.
+        ...(row.inactive === undefined ? {} : { inactive: row.inactive }),
+        ...(row.inactive_at === undefined ? {} : { inactiveAt: row.inactive_at }),
         sequence: row.sequence,
         ...(row.owner_thread_id === undefined ? {} : { ownerThreadId: row.owner_thread_id }),
         ...(row.label === undefined ? {} : { label: row.label }),
@@ -323,6 +327,29 @@ export const threadRowOf = (row: ThreadSummary | ThreadResource): ThreadRow => {
         ...(identified.transcript_bytes === undefined ? {} : { transcriptBytes: identified.transcript_bytes }),
         ...(identified.revision === undefined ? {} : { revision: identified.revision })
     };
+};
+
+// The visible half of a roster projection. ONLY the row's own `inactive === true` marker removes
+// it: membership in the session's retired-id ledger is retained deletion evidence, not proof that
+// this particular row is still deleted. A live/unmarked row named by a stale ledger entry must
+// survive so `sessionThreadsOf` can apply its established revival precedence.
+export const visibleThreadRowsOf = (rows: readonly ThreadRow[]): ThreadRow[] =>
+    rows.filter((row) => row.inactive !== true);
+
+// Preserve the header ledger and add positive evidence from any inactive rows a noncanonical
+// adapter forwarded. Never remove an id here: a live row may revive an id that the header still
+// names, and filtering the ledger would lose the DOM-hiding marker needed on the next sync.
+export const inactiveThreadLedgerOf = (
+    inactiveThreads: readonly string[] | undefined,
+    rows: readonly ThreadRow[]
+): string[] | undefined => {
+    const ids = [...(inactiveThreads ?? [])];
+
+    for (const row of rows) {
+        if (row.inactive === true && !ids.includes(row.id)) ids.push(row.id);
+    }
+
+    return ids.length === 0 ? undefined : ids;
 };
 
 // Unreadable transcripts are a PROPERTY OF THE ROW (`transcript_state` +
@@ -430,7 +457,13 @@ export const openSession = async (sessionId: string, options: OpenSessionOptions
     view.turnsRevision = turnsPage.revision;
 
     if (rosterPage !== undefined) {
-        const rows = rosterPage.items.map(threadRowOf);
+        const mappedRows = rosterPage.items.map(threadRowOf);
+        // Filter only the live/visible projection. The raw row markers still feed the deletion
+        // ledger, and a live row remains visible when its id is merely a stale ledger entry.
+        const rows = visibleThreadRowsOf(mappedRows);
+        const inactiveThreads = inactiveThreadLedgerOf(view.inactiveThreads, mappedRows);
+
+        if (inactiveThreads !== undefined) view.inactiveThreads = inactiveThreads;
         view.threadViews = rows;
         view.invalidThreads = invalidThreadsOf(rows);
     }
@@ -941,6 +974,10 @@ export const createDisplayLoader = (
 //   4. A `refresh()` ALWAYS re-reads: expanding a thread is the reader asking for its
 //      CURRENT state, and a cached document from before a collapse (or before
 //      `transcript.updated`) cannot prove what the thread holds now.
+export type ThreadTranscriptRequestSettlement = (
+    payload: ThreadTranscriptPayload | undefined
+) => void;
+
 export type ThreadTranscriptLoader = {
     // The cached document if there is one, otherwise the read (deduped, bounded).
     load(threadId: string): Promise<ThreadTranscriptPayload | undefined>;
@@ -967,10 +1004,17 @@ export const createThreadTranscriptLoader = (
         // thread's surface cannot stay one revision behind simply because its reader
         // happened to ask at the wrong moment.
         onResolved?: (threadId: string, payload: ThreadTranscriptPayload) => void;
+        // REQUEST SCOPED SETTLEMENT — the shell uses this to order publication across
+        // loader reads and raw transcript refreshes. It runs when distinct work is
+        // REQUESTED (including a queued read or forced rerun), not when a duplicate
+        // waiter joins, and returns one settlement closure for that work. Existing
+        // consumers need not provide it, and `onResolved` keeps its original shape.
+        onRequest?: (threadId: string) => ThreadTranscriptRequestSettlement | void;
     } = {}
 ): ThreadTranscriptLoader => {
     const limit = Math.max(1, options.concurrency ?? 2);
     const read = options.fetch ?? ((session, thread) => readTranscript(session, thread));
+    type RequestClaim = { settlement?: ThreadTranscriptRequestSettlement };
 
     let generation = 0;
     let running = 0;
@@ -983,6 +1027,16 @@ export const createThreadTranscriptLoader = (
     const rerun = new Set<string>();
     const waiters = new Map<string, Set<(payload: ThreadTranscriptPayload | undefined) => void>>();
     const backlog: string[] = [];
+    // Claims are allocated when work is REQUESTED, not when a queued read reaches
+    // the network. This preserves invocation ordering across concurrency backpressure
+    // and forced reruns while duplicate waiters still share one claim.
+    const rerunClaims = new Map<string, RequestClaim>();
+    const backlogClaims = new Map<string, RequestClaim>();
+
+    const claimRequest = (threadId: string): RequestClaim => {
+        const requested = options.onRequest?.(threadId);
+        return { settlement: typeof requested === 'function' ? requested : undefined };
+    };
 
     const settle = (threadId: string, payload: ThreadTranscriptPayload | undefined): void => {
         const waiting = waiters.get(threadId);
@@ -997,11 +1051,18 @@ export const createThreadTranscriptLoader = (
             const threadId = backlog.shift() as string;
             if (active.has(threadId)) continue;
 
-            start(threadId, generation);
+            const claim = backlogClaims.get(threadId);
+            backlogClaims.delete(threadId);
+            start(threadId, generation, claim);
         }
     };
 
-    const finish = (threadId: string, owner: number, payload: ThreadTranscriptPayload | undefined): void => {
+    const finish = (
+        threadId: string,
+        owner: number,
+        payload: ThreadTranscriptPayload | undefined,
+        settled?: ThreadTranscriptRequestSettlement
+    ): void => {
         running -= 1;
         active.delete(threadId);
 
@@ -1013,24 +1074,40 @@ export const createThreadTranscriptLoader = (
             options.onResolved?.(threadId, payload);
         }
 
+        // Settlement belongs to the REQUEST, not to the loader generation alone. The
+        // shell compares its request-begin token here, including on failures, so a
+        // stale completion cannot publish after a newer raw refresh or loader read.
+        settled?.(payload);
+
         settle(threadId, owner === generation ? payload : undefined);
 
-        if (owner === generation && rerun.delete(threadId)) void request(threadId, true);
+        if (owner === generation && rerun.delete(threadId)) {
+            const claim = rerunClaims.get(threadId);
+            rerunClaims.delete(threadId);
+            void request(threadId, true, claim);
+        }
 
         drain();
     };
 
-    function start(threadId: string, owner: number): void {
+    function start(threadId: string, owner: number, claim?: RequestClaim): void {
         running += 1;
         active.add(threadId);
 
+        // The claim was allocated at request-begin, including while queued. The
+        // returned closure is settled exactly once on either network outcome.
+        const settled = claim?.settlement;
         read(sessionId, threadId).then(
-            (payload) => finish(threadId, owner, payload),
-            () => finish(threadId, owner, undefined)
+            (payload) => finish(threadId, owner, payload, settled),
+            () => finish(threadId, owner, undefined, settled)
         );
     }
 
-    const request = (threadId: string, force: boolean): Promise<ThreadTranscriptPayload | undefined> => {
+    const request = (
+        threadId: string,
+        force: boolean,
+        claimed?: RequestClaim
+    ): Promise<ThreadTranscriptPayload | undefined> => {
         const owner = generation;
 
         return new Promise<ThreadTranscriptPayload | undefined>((resolve) => {
@@ -1052,13 +1129,21 @@ export const createThreadTranscriptLoader = (
             // In flight: join it, and ask for one more pass if the caller needs the
             // answer AFTER the frame that just moved this thread.
             if (active.has(threadId)) {
-                if (force) rerun.add(threadId);
+                if (force && !rerun.has(threadId)) {
+                    rerun.add(threadId);
+                    // A forced rerun is a NEW request-begin even though its network
+                    // read waits for the active one. Duplicate refreshes share it.
+                    rerunClaims.set(threadId, claimRequest(threadId));
+                }
 
                 return;
             }
 
-            if (running < limit) start(threadId, owner);
-            else if (!backlog.includes(threadId)) backlog.push(threadId);
+            if (running < limit) start(threadId, owner, claimed ?? claimRequest(threadId));
+            else if (!backlog.includes(threadId)) {
+                backlog.push(threadId);
+                backlogClaims.set(threadId, claimed ?? claimRequest(threadId));
+            }
         });
     };
 
@@ -1070,9 +1155,13 @@ export const createThreadTranscriptLoader = (
         forget: (threadId) => {
             cached.delete(threadId);
             rerun.delete(threadId);
+            rerunClaims.get(threadId)?.settlement?.(undefined);
+            rerunClaims.delete(threadId);
 
             const queued = backlog.indexOf(threadId);
             if (queued >= 0) backlog.splice(queued, 1);
+            backlogClaims.get(threadId)?.settlement?.(undefined);
+            backlogClaims.delete(threadId);
         },
 
         tracked: (threadId) => cached.has(threadId) || active.has(threadId) || backlog.includes(threadId),
@@ -1081,7 +1170,11 @@ export const createThreadTranscriptLoader = (
             generation += 1;
             cached.clear();
             rerun.clear();
+            for (const claim of rerunClaims.values()) claim.settlement?.(undefined);
+            rerunClaims.clear();
             backlog.length = 0;
+            for (const claim of backlogClaims.values()) claim.settlement?.(undefined);
+            backlogClaims.clear();
 
             // Every waiter of the dropped generation resolves instead of hanging; the
             // caller's repaint simply finds no document, which reads as "not asked yet".
@@ -1479,6 +1572,24 @@ export const receiptLink = (receipt: TaskReceipt, which: keyof TaskReceipt['link
 // Transcript (read paged, edit whole-document with a concurrency guard)
 // ---------------------------------------------------------------------------
 
+// Transport failure is deliberately kept out of the enumerable payload contract.
+// The loader needs to distinguish it from a confirmed unreadable empty document so
+// a failed request cannot advance the shell's publication watermark.
+const transcriptReadFailures = new WeakSet<ThreadTranscriptPayload>();
+
+export const transcriptPayloadReadFailed = (payload: ThreadTranscriptPayload): boolean =>
+    transcriptReadFailures.has(payload);
+
+// Raw compositions copy rows through several object spreads. An enumerable symbol
+// survives those copies and reconciliation, while JSON.stringify ignores it, so the
+// failure outcome never leaks into the lossless JSON export or dialog text.
+export const transcriptReadFailureMarker = Symbol('underload.transcript-read-failure');
+
+export const transcriptRowReadFailed = (row: unknown): boolean =>
+    typeof row === 'object' &&
+    row !== null &&
+    (row as { [transcriptReadFailureMarker]?: unknown })[transcriptReadFailureMarker] === true;
+
 // The metadata head and the editable document, composed into the editor's payload.
 // Two bounded reads (a metadata head and one JSON text) rather than a message walk,
 // because editing replaces the document and must see the bytes exactly as stored.
@@ -1494,7 +1605,7 @@ export const readTranscript = async (
     const raw = document?.document ?? '[]';
 
     if (document === undefined) {
-        return {
+        const payload: ThreadTranscriptPayload = {
             threadId,
             agent: metadata?.agent ?? '',
             messages: [],
@@ -1502,6 +1613,8 @@ export const readTranscript = async (
             revision: metadata?.revision ?? 0,
             invalid: { error: 'The transcript could not be read.', raw: '[]' }
         };
+        transcriptReadFailures.add(payload);
+        return payload;
     }
 
     const unreadable = document.transcript_state === 'unreadable';

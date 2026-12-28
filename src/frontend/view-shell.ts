@@ -42,6 +42,7 @@ import {
     ascRows,
     createDisplayLoader,
     createSessionView,
+    inactiveThreadLedgerOf,
     invalidThreadsOf,
     loadOlderTurns,
     openSession,
@@ -54,6 +55,8 @@ import {
     readRawTurns,
     readStepDetail,
     readTranscript,
+    transcriptPayloadReadFailed,
+    transcriptReadFailureMarker,
     removeConversation,
     removeConversationOnUnload,
     removeThread,
@@ -67,6 +70,7 @@ import {
     stopThread,
     submitConversationTask,
     threadRowOf,
+    visibleThreadRowsOf,
     type CreateSessionInput,
     type DisplayLoader,
     type SessionView,
@@ -571,9 +575,10 @@ export type ObserveOptions = {
 //   `session.updated`    → a `header` item (session facts onto the live document) —
 //                          NEVER a `view`: a patch carries no rows, and a `view` is
 //                          authoritative for them (T44)
-//   `thread.upsert`      → a `thread` item: ONE roster row patched in place (T3 — the
-//                          frame carries the whole row, so a roster re-read was a cost
-//                          the frame did not ask for)
+//   `thread.upsert`      → a `thread` item for a LIVE row: ONE roster row patched in place (T3 —
+//                          the frame carries the whole row, so a roster re-read was a cost the
+//                          frame did not ask for). An INACTIVE row instead triggers the window
+//                          re-read below, because it leaves the visible roster.
 //   `turn.removed`/
 //    `thread.removed`    → a window re-read: the frames are pure invalidation, and the
 //                          re-read is the one path that reconciles rows, roster and
@@ -693,6 +698,15 @@ export const observeView = async (
             // actions for a fact the frame already stated, and it ran on the hot path of
             // every running conversation (one frame per thread status change).
             const frame = update as WsUpdateThreadUpsert;
+            const row = threadRowOf(frame.thread);
+
+            if (row.inactive === true) {
+                // A soft delete removes the row from the VISIBLE roster; it is not a live row
+                // patch. Re-read the canonical page and session header so the inactive row is
+                // filtered before pagination while its deletion ledger survives for DOM hiding.
+                void reRead();
+                return;
+            }
 
             // The frame's stamp rides along: `at` is the server's own clock for the
             // mutation, and `cursor` is this subscription's resume position at that
@@ -700,7 +714,7 @@ export const observeView = async (
             onItem({
                 type: 'thread',
                 threadId: frame.thread.id,
-                row: threadRowOf(frame.thread),
+                row,
                 at: frame.at,
                 cursor: frame.cursor
             });
@@ -1257,13 +1271,25 @@ export const getRawSession = async (
     // because an UNREADABLE transcript carries its stored bytes in `invalid.raw`, and the
     // editor quotes those verbatim — the roster row alone states only the verdict.
     const transcripts = new Map<string, Awaited<ReturnType<typeof readTranscript>>>();
+    const failedTranscriptReads = new Set<string>();
     documents.forEach((result, index) => {
-        if (result.status === 'fulfilled') transcripts.set(targets[index] as string, result.value);
+        const threadId = targets[index] as string;
+        if (result.status === 'rejected') {
+            // A rejected composition is a transport outcome too, not an empty
+            // transcript. Keep it independent from every other target.
+            failedTranscriptReads.add(threadId);
+            return;
+        }
+        transcripts.set(threadId, result.value);
+        if (transcriptPayloadReadFailed(result.value)) failedTranscriptReads.add(threadId);
     });
 
     // The stored value behind an unreadable transcript, parsed back out of the document text so
     // the editor shows the JSON the server kept rather than the placeholder roster row.
     const storedValueOf = (threadId: string): unknown => {
+        // A failed transport has no stored document bytes. Do not turn the
+        // payload's synthetic invalid.raw = '[]' into confirmed invalid evidence.
+        if (failedTranscriptReads.has(threadId)) return undefined;
         const raw = transcripts.get(threadId)?.invalid?.raw;
 
         if (raw === undefined) return undefined;
@@ -1277,6 +1303,11 @@ export const getRawSession = async (
     };
 
     const rosterRows = roster.items.map(threadRowOf);
+    // The raw export keeps every retained row (including inactive ones and their transcripts),
+    // while the compact/visible roster excludes them. The header ledger is retained as well, so
+    // sessionThreadsOf can synthesize the deleted placeholder instead of mistaking it for a live row.
+    const visibleRosterRows = visibleThreadRowsOf(rosterRows);
+    const inactiveThreads = inactiveThreadLedgerOf(session.inactive_thread_ids, rosterRows);
 
     return {
         id: session.id,
@@ -1288,20 +1319,32 @@ export const getRawSession = async (
         ...(session.agent_models === undefined ? {} : { agentModels: { ...session.agent_models } }),
         ...(session.last_error === undefined ? {} : { lastError: session.last_error }),
         turns: rawTurns as unknown as import('../server/protocol').SessionTurn[],
-        threads: roster.items.map((row) => ({
-            ...threadRowOf(row),
-            // The transcript's committed messages, read above through `readTranscript` per
-            // thread: the document belongs on the thread the dialog is about to open, and the
-            // roster row alone carries only its signals.
-            messages: transcripts.get(row.id)?.messages ?? []
-        })) as unknown as import('../server/protocol').SessionThread[],
-        threadViews: rosterRows as unknown as import('../server/protocol').SessionThreadView[],
+        threads: rosterRows.map((row) => {
+            const failed = failedTranscriptReads.has(row.id);
+            return {
+                ...row,
+                // The transcript's committed messages, read above through `readTranscript` per
+                // thread: the document belongs on the thread the dialog is about to open, and the
+                // roster row alone carries only its signals. Inactive rows stay here for the raw,
+                // lossless snapshot; only threadViews below is the visible projection.
+                // A failed read is incomplete, never a fabricated readable empty array. The
+                // symbol survives reconciliation but is absent from serialized JSON.
+                messages: failed ? undefined : (transcripts.get(row.id)?.messages ?? []),
+                ...(failed ? { [transcriptReadFailureMarker]: true } : {})
+            };
+        }) as unknown as import('../server/protocol').SessionThread[],
+        threadViews: visibleRosterRows as unknown as import('../server/protocol').SessionThreadView[],
         // The break, with its bytes: `invalidThreadsOf` derives the verdict from the roster row,
-        // and the document read supplies the value the editor quotes (`messages`).
+        // and the document read supplies the value the editor quotes (`messages`). Keep the raw
+        // invalid records even when their rows are retired; identified transcript reads remain
+        // available and the visible compact roster has already filtered the row.
         invalidThreads: invalidThreadsOf(rosterRows).map((entry) => ({
             ...entry,
             messages: storedValueOf(entry.id)
-        })) as unknown as import('../server/protocol').SessionInvalidThread[]
+        })) as unknown as import('../server/protocol').SessionInvalidThread[],
+        // F7: retain the deletion ledger on the raw snapshot too. It is deliberately NOT
+        // filtered with threadViews: DOM hiding and revival both consume these markers.
+        ...(inactiveThreads === undefined ? {} : { inactiveThreads })
     } as unknown as import('../server/protocol').SessionSnapshot;
 };
 

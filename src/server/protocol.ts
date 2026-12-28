@@ -647,6 +647,10 @@ export type SessionThread = {
     // that reads the status alone must not claim the user did it. See ../types
     // `HarnessRunStopReason` for the closed vocabulary.
     status: 'idle' | 'running' | 'paused' | 'stopped';
+    // Soft-delete marker retained on raw/identified rows. Visible rosters filter this row out;
+    // the raw snapshot keeps it so the record and transcript remain addressable.
+    inactive?: boolean;
+    inactiveAt?: number;
     // WHY this conversation's LAST run ended short of its conclusion (../types
     // `HarnessRunStopReason`), mirrored verbatim from the runtime record so a roster can
     // tell "the user stopped it" from "it was interrupted, and its transcript is retained".
@@ -788,6 +792,10 @@ export type SessionThreadView = {
     // interruption — the cause is `stopReason`, which this compact surface carries
     // precisely so a strip does not have to open the transcript to explain itself.
     status: 'idle' | 'running' | 'paused' | 'stopped';
+    // A noncanonical compact projection may forward the retained row and its marker. Normal
+    // visible threadViews omit it; sessionThreadsOf remains the revival-aware ledger join.
+    inactive?: boolean;
+    inactiveAt?: number;
     // Same rule as `SessionThread.stopReason`: present only for a run that stopped early,
     // absent when it concluded (or never ran).
     stopReason?: HarnessRunStopReason;
