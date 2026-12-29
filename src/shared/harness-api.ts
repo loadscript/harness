@@ -86,6 +86,8 @@ export const HARNESS_PATH_TEMPLATES = {
     "sessionsBySessionIdToolsByToolId": "/v1/harness/sessions/{session_id}/tools/{tool_id}",
     "sessionsBySessionIdToolsByToolIdSource": "/v1/harness/sessions/{session_id}/tools/{tool_id}/source",
     "sessionsBySessionIdToolsByToolIdExecutions": "/v1/harness/sessions/{session_id}/tools/{tool_id}/executions",
+    "sessionsBySessionIdBackgroundInstances": "/v1/harness/sessions/{session_id}/background-instances",
+    "sessionsBySessionIdBackgroundInstancesByKindByInstanceId": "/v1/harness/sessions/{session_id}/background-instances/{kind}/{instance_id}",
     "sessionsBySessionIdPlugins": "/v1/harness/sessions/{session_id}/plugins",
     "sessionsBySessionIdPluginsByPluginId": "/v1/harness/sessions/{session_id}/plugins/{plugin_id}",
     "sessionsBySessionIdThreads": "/v1/harness/sessions/{session_id}/threads",
@@ -146,6 +148,8 @@ export const HARNESS_ROUTES = {
     "sessionsBySessionIdToolsByToolId": (sessionId: string, toolId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/tools/${toolId}`,
     "sessionsBySessionIdToolsByToolIdSource": (sessionId: string, toolId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/tools/${toolId}/source`,
     "sessionsBySessionIdToolsByToolIdExecutions": (sessionId: string, toolId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/tools/${toolId}/executions`,
+    "sessionsBySessionIdBackgroundInstances": (sessionId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/background-instances`,
+    "sessionsBySessionIdBackgroundInstancesByKindByInstanceId": (sessionId: string, kind: string, instanceId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/background-instances/${kind}/${instanceId}`,
     "sessionsBySessionIdPlugins": (sessionId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/plugins`,
     "sessionsBySessionIdPluginsByPluginId": (sessionId: string, pluginId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/plugins/${pluginId}`,
     "sessionsBySessionIdThreads": (sessionId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/threads`,
@@ -183,7 +187,7 @@ export type HarnessOperationContract = {
 };
 
 /**
- * Canonical 55-template / 77-operation table emitted from Rust `api::ROUTES`.
+ * Canonical 57-template / 79-operation table emitted from Rust `api::ROUTES`.
  * `request`/`response` are schema names checked against `contract.rs` by the parity generator.
  */
 /* RUST-CONTRACT:OPERATIONS:START */
@@ -518,6 +522,18 @@ export const HARNESS_OPERATIONS = [
         "operation": "PostSessionToolExecution",
         "request": "SessionToolExecutionRequest",
         "response": "ToolCallResult"
+    },
+    {
+        "route": "sessionsBySessionIdBackgroundInstances",
+        "method": "GET",
+        "operation": "GetSessionBackgroundInstances",
+        "response": "BackgroundInstanceListResponse"
+    },
+    {
+        "route": "sessionsBySessionIdBackgroundInstancesByKindByInstanceId",
+        "method": "DELETE",
+        "operation": "DeleteSessionBackgroundInstance",
+        "response": "DeleteBackgroundInstanceResult"
     },
     {
         "route": "sessionsBySessionIdPlugins",
@@ -1169,6 +1185,11 @@ export interface HarnessCard {
      */
     builtin: boolean;
     /**
+     * Whether this deployment requires the harness and refuses its deletion. This is independent of
+     * `builtin`: required custom manifest descriptors also carry `builtin: false`.
+     */
+    required: boolean;
+    /**
      * The `definition`-family counter keyed by this harness NAME, so cards do count separately (this is not the
      * host-wide `harnesses` counter the collection page reports). A shipped entry nothing has mutated in this
      * process reads 0; a created entry reads 1, because its POST counts as its first mutation; and every
@@ -1460,8 +1481,9 @@ export interface HarnessInstructionTextResponse {
 
 /**
  * Receipt of a definition removal. Deliberately minimal: the authoritative record is that the entry is gone
- * (and, for a built-in, that its name is tombstoned so a restart does not re-ship it), not a second copy of the
- * definition on this route. The route answers 200 with exactly this shape; 404 for an unknown name, a repeat
+ * (and, for a built-in or native-manifest descriptor, that its name is tombstoned so a restart does not
+ * re-seed it), not a second copy of the definition on this route. The route answers 200 with exactly this
+ * shape; 404 for an unknown name, a repeat
  * delete or an alias-only delete (an alias is a read redirect, not a deletable identity); 409 while any live or
  * restored session belongs to this canonical harness OR while one of its session removals is still in flight -
  * the message names the count, nothing is removed and no session is cascaded; and 500 when the durable registry
@@ -1472,13 +1494,13 @@ export interface HarnessInstructionTextResponse {
 export interface DeleteHarnessResult {
     deleted: true;
     harness_name: string;
-    /** True when the removed entry was shipped by the application, so the name stays absent. */
+    /** True when a built-in or native-manifest descriptor was tombstoned so the name stays absent. */
     tombstoned: boolean;
     /**
-     * Always false, and it is a statement about durability rather than a flag that can flip: the tombstone is
-     * written into the harness document, so no restart re-ships a removed entry - not a built-in and not a
-     * created one. A built-in comes back only when a NEW release ships it again or an operator recreates it
-     * through `POST /harnesses`, which is a new entry that clears the tombstone, not a restore.
+     * Whether a fresh process would re-seed the removed descriptor. A durable root writes the
+     * tombstone before this receipt and therefore reports false. A memory root cannot persist that
+     * decision, so a re-seedable built-in or manifest descriptor reports true there; an unrelated
+     * user-created saved row is gone with its row and reports false.
      */
     restored_by_restart: boolean;
 }
@@ -2787,6 +2809,37 @@ export interface ToolExecutionScope {
      * reported as data rather than a policy outcome.
      */
     manual: boolean;
+}
+
+/** Browser or retained-canvas background instance family. */
+export type BackgroundInstanceKind = "browser" | "canvas";
+
+/** One live background instance and its original creator. Family-specific fields are omitted. */
+export interface BackgroundInstance {
+    kind: BackgroundInstanceKind;
+    id: string;
+    threadId?: string;
+    callId?: string;
+    runScope?: string;
+    startedAt: number;
+    url?: string;
+    title?: string;
+    width?: number;
+    height?: number;
+    revision?: number;
+    ops?: number;
+}
+
+/** Session-scoped browser + canvas inventory. */
+export interface BackgroundInstanceListResponse {
+    instances: BackgroundInstance[];
+}
+
+/** Successful manual kill of exactly one background instance. */
+export interface DeleteBackgroundInstanceResult {
+    killed: boolean;
+    kind: BackgroundInstanceKind;
+    id: string;
 }
 
 /**

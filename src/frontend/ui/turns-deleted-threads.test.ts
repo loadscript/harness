@@ -44,7 +44,7 @@
 //
 // Run: yarn vitest run --config src/frontend/vitest.config.ts ui/turns-deleted-threads.test.ts
 
-import type { HarnessAssistantMessage, HarnessEvent, SessionTurn, SessionView } from '../../server/protocol';
+import type { HarnessAssistantMessage, HarnessEvent, SessionSnapshot, SessionTurn, SessionView } from '../../server/protocol';
 import type { SessionResource } from '../../shared/harness-api';
 import type { DisplayTextNode, TurnDisplay, TurnSection, TurnSummary } from '../../shared/turn-display';
 import type { SessionThreadEntry } from './threads';
@@ -292,6 +292,41 @@ describe('F7 — rows of a soft-deleted conversation', () => {
             [false, undefined, undefined],
             [false, undefined, undefined]
         ]);
+    });
+
+    it('deletes a retained turn-derived thread when its roster row is absent', async () => {
+        const calls: Array<[string, string]> = [];
+        const board = createTurnBoard({
+            deleteThread: async (sessionId, threadId) => {
+                calls.push([sessionId, threadId]);
+                return { deleted: true, session: { id: 's1' } as SessionSnapshot };
+            }
+        });
+        document.body.replaceChildren(board.element);
+        board.bindSession('s1');
+        // A cold reload has turns but no roster row. Absence alone must not hide
+        // the row or turn its Delete control into the default protection.
+        board.setThreads([]);
+        const tile = board.hydrate([
+            hostTurn({
+                id: 'turn-orphan',
+                index: 0,
+                threadId: 'thread-orphan',
+                threadLabel: 'OR1'
+            })
+        ])[0];
+        if (tile === undefined) throw new Error('missing orphan turn tile');
+        board.expand(tile);
+
+        const button = tile.element.querySelector<HTMLButtonElement>('.thread-delete');
+        if (button === null) throw new Error('missing orphan delete control');
+        expect(button.hidden).toBe(false);
+        expect(button.disabled).toBe(false);
+        expect(button.getAttribute('aria-label')).toBe('Delete thread OR1');
+
+        button.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(calls).toEqual([['s1', 'thread-orphan']]);
     });
 
     it('drops a session switch without carrying one session deletions into the next', () => {

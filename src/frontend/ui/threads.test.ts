@@ -355,6 +355,47 @@ describe('resolveSubmitTarget', () => {
             name: 'Writing'
         });
     });
+
+    it('steers a paused roster row while its turn is still running', () => {
+        const paused = rosterEntry({ id: 'thread-4', sequence: 4, status: 'paused' });
+        const activeTurns = [{ threadId: 'thread-4', status: 'running', activeAgents: ['writer'] }];
+
+        expect(resolveSubmitTarget({ focus: 'thread-4', threads: [paused], turns: activeTurns })).toEqual({
+            mode: 'steer',
+            threadId: 'thread-4',
+            name: 'WR4'
+        });
+        expect(
+            resolveSubmitTarget({ focus: 'thread-4', threads: [paused], turns: activeTurns, attachments: 1 })
+        ).toEqual({
+            mode: 'steer',
+            threadId: 'thread-4',
+            name: 'WR4',
+            queued: true
+        });
+    });
+
+    it('uses active work even when the roster is idle or missing', () => {
+        const idle = rosterEntry({ id: 'thread-5', sequence: 5, status: 'idle' });
+        const activeWork = [{ threadId: 'thread-5', status: 'queued', activeAgents: ['writer'] }];
+
+        expect(resolveSubmitTarget({ focus: 'thread-5', threads: [idle], turns: activeWork })).toEqual({
+            mode: 'steer',
+            threadId: 'thread-5',
+            name: 'WR5'
+        });
+        expect(resolveSubmitTarget({ focus: 'thread-5', threads: [], turns: activeWork })).toEqual({
+            mode: 'steer',
+            threadId: 'thread-5'
+        });
+        expect(
+            resolveSubmitTarget({
+                focus: 'thread-5',
+                threads: [idle],
+                turns: [{ threadId: 'thread-5', status: 'done', activeAgents: [] }]
+            })
+        ).toEqual({ mode: 'continue', threadId: 'thread-5', name: 'WR5' });
+    });
 });
 
 describe('submitTargetLabel', () => {

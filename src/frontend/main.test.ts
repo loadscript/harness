@@ -1856,8 +1856,8 @@ it('loads a conversation with every thread collapsed and the composer on a new t
 it('keeps the thread the reader expanded open across a later stream frame', async () => {
     const threads: DirectoryThread[] = [
         { id: 'thread-1', agent: 'instruct', origin: 'host', status: 'idle', sequence: 1, label: 'RR1' },
-        // The roster rows are what the routing line reads; the session-level `running`
-        // status below is what keeps the observer open for the frame.
+        // The roster row is idle, but the running turn is independent steering
+        // evidence; the session-level `running` status keeps the observer open.
         { id: 'thread-2', agent: 'instruct', origin: 'host', status: 'idle', sequence: 2, label: 'RR2' }
     ];
     const turns = [
@@ -1884,8 +1884,10 @@ it('keeps the thread the reader expanded open across a later stream frame', asyn
     expect(expandedTiles()).toEqual([chosen]);
     expect(tiles[0]?.classList.contains('is-expanded')).toBe(false);
     const target = byClass('.composer-target', 'p');
-    expect(target.dataset.mode).toBe('continue');
-    expect(target.textContent).toBe('Continuing RR2 (m1)');
+    // The roster is idle, but this focused turn is still running: the active
+    // lane makes the next submit a steer even before the roster catches up.
+    expect(target.dataset.mode).toBe('steer');
+    expect(target.textContent).toBe('Steering RR2 (m1)');
 
     // A later authoritative frame: the same document, now settled. It must merge into
     // the open card, not rebuild the focus decision.
@@ -2202,7 +2204,8 @@ it('opens an entered conversation collapsed and keeps the reader expansion throu
     const chosen = tiles[1];
     chosen?.querySelector<HTMLButtonElement>('.tile-select')?.click();
     expect(expandedTiles()).toEqual([chosen]);
-    expect(byClass('.composer-target', 'p').textContent).toBe('Continuing RR2 (m1)');
+    // The focused row is running even though its roster row is idle.
+    expect(byClass('.composer-target', 'p').textContent).toBe('Steering RR2 (m1)');
 
     // The live document settles: the open card merges in place and stays open.
     stub.emit({

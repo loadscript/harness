@@ -45,6 +45,7 @@ const descriptor = (name: string): HarnessDescriptor =>
         entry: 'instruct',
         ranks: { instruct: 'A' },
         builtin: true,
+        required: false,
         editable: true
     }) as HarnessDescriptor;
 
@@ -111,6 +112,10 @@ const stubServer = (options: {
     notFoundFor?: string;
     failFor?: string;
     conflictFor?: string;
+    // A one-shot ownership conflict also creates a concurrent session in both the live
+    // filtered directory and the boot-backed unfiltered directory. The next refresh must
+    // show it, and the next two-press attempt must be able to delete it and the harness.
+    conflictOnceFor?: string;
     // R3: explicit paged answers for the harness-filtered directory read. The map is
     // harness -> pages of session ids; the stub issues `p1`, `p2`, … as `next_cursor`
     // so the test proves the CLIENT followed the server's cursors (and not the cache).
@@ -130,6 +135,7 @@ const stubServer = (options: {
     // list is what a later list/delete/create sees, so the enumeration can prove live
     // server ownership rather than a fixture that keeps repeating deleted ids.
     const live = [...(options.sessions ?? [])];
+    let conflictOnceUsed = false;
 
     // T45: the log is taken on the OUTSIDE of `viewAwareFetch`, i.e. it records the URL the
     // BROWSER asked for (`/v1/harness/...`, ../shared/harness-api.ts:69). On the inside, the
@@ -310,6 +316,23 @@ const stubServer = (options: {
             if (name === options.failFor) {
                 return json({ error: { message: 'The registry could not be written' } }, 500);
             }
+            if (name === options.conflictOnceFor && !conflictOnceUsed) {
+                conflictOnceUsed = true;
+                // Model the concurrent create at the ownership check itself. The filtered
+                // cascade uses `live`; the unfiltered refresh composes from `options.sessions`.
+                const concurrent = snapshot(`chat-concurrent-${name}`, name);
+                live.push(concurrent);
+                options.sessions?.push(concurrent);
+
+                return json(
+                    {
+                        error: {
+                            message: `Harness "${name}" still owns 1 session. Delete it first; a harness can only be deleted after all of its sessions are deleted.`
+                        }
+                    },
+                    409
+                );
+            }
             if (name === options.conflictFor) {
                 // The server's ownership guard: a session appeared after the cleanup (the
                 // concurrent-create race), so the harness must stay.
@@ -381,6 +404,9 @@ const pressedHarnesses = (): (string | undefined)[] =>
 
 const statusState = (): string | null => document.querySelector<HTMLElement>('.status')?.dataset.state ?? null;
 const statusDetail = (): string => document.querySelector('.status-detail')?.textContent ?? '';
+const requiredDeleteReason = 'Required by this deployment and cannot be deleted.';
+const harnessDeleteHint = (name: string): HTMLElement | null =>
+    rowFor(name).querySelector<HTMLElement>('.harness-delete-hint');
 
 const deletes = (calls: Call[], url: string): Call[] =>
     calls.filter((call) => call.url === url && call.method === 'DELETE');
@@ -548,6 +574,57 @@ it('deletes the selected harness after the second press and reselects another on
     ]);
     closeDashboard();
 
+    expect(statusState()).toBe('idle');
+    expect(statusDetail()).toBe('deleted alpha');
+});
+
+it('refuses a required harness before arming or deleting any session', async () => {
+    const calls = stubServer({
+        presets: [{ ...descriptor('alpha'), required: true }, descriptor('beta')],
+        sessions: [snapshot('chat-a', 'alpha')]
+    });
+    await boot();
+
+    const remove = deleteFor('alpha');
+    expect(remove.disabled).toBe(true);
+    expect(remove.title).toBe(requiredDeleteReason);
+    expect(remove.getAttribute('aria-describedby')).toBe('harness-delete-hint-alpha');
+    expect(harnessDeleteHint('alpha')?.textContent).toBe(requiredDeleteReason);
+    expect(rowFor('alpha').dataset.required).toBe('true');
+
+    // Dispatch directly as well as using the disabled control's click: the handler is a
+    // second line of defence and must not arm or enumerate/delete anything for a required row.
+    remove.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await flush();
+    deleteFor('alpha').click();
+    await flush();
+
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+    expect(rowFor('alpha').dataset.armed).toBeUndefined();
+    expect(harnessDeleteHint('alpha')?.textContent).toBe(requiredDeleteReason);
+});
+
+it('deletes a harness while its selected session is still running', async () => {
+    const runningTurn = { ...turn('running task'), status: 'running', events: [] };
+    const calls = stubServer({
+        presets: [descriptor('alpha'), descriptor('beta')],
+        sessions: [
+            snapshot('chat-a', 'alpha', { status: 'running', turns: [runningTurn] }),
+            snapshot('chat-b', 'beta')
+        ]
+    });
+    await boot();
+
+    // The restored/pending session owns the composer STOP state, but harness deletion is
+    // allowed: the session DELETE aborts that run before the harness DELETE is sent.
+    expect(deleteFor('alpha').disabled).toBe(false);
+    await deleteHarnessRow('alpha');
+
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([
+        { url: '/v1/harness/sessions/chat-a', method: 'DELETE' },
+        { url: '/v1/harness/harnesses/alpha', method: 'DELETE' }
+    ]);
+    expect(document.querySelectorAll('.harness-row[data-harness="alpha"]')).toHaveLength(0);
     expect(statusState()).toBe('idle');
     expect(statusDetail()).toBe('deleted alpha');
 });
@@ -1052,6 +1129,87 @@ it('surfaces a 409 on the final harness delete after a completed session cleanup
     expect(statusDetail()).toBe(
         'delete harness: Harness "alpha" still owns 1 session. Delete it first; a harness can only be deleted after all of its sessions are deleted.'
     );
+    expect(harnessDeleteHint('alpha')?.textContent).toBe(statusDetail());
+    expect(harnessDeleteHint('alpha')?.getAttribute('role')).toBe('alert');
+    expect(deleteFor('alpha').getAttribute('aria-describedby')).toBe('harness-delete-hint-alpha');
+});
+
+it('refreshes a concurrent session after a 409 and allows a two-press retry', async () => {
+    const calls = stubServer({
+        presets: [descriptor('alpha')],
+        sessions: [snapshot('chat-a', 'alpha')],
+        conflictOnceFor: 'alpha'
+    });
+    await boot();
+
+    await deleteHarnessRow('alpha');
+
+    // The first attempt deleted chat-a, but the ownership conflict retained the harness and
+    // exposed a visible, accessible reason. The concurrent create is now in the directory.
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([
+        { url: '/v1/harness/sessions/chat-a', method: 'DELETE' },
+        { url: '/v1/harness/harnesses/alpha', method: 'DELETE' }
+    ]);
+    expect(statusState()).toBe('error');
+    expect(statusDetail()).toBe(
+        'delete harness: Harness "alpha" still owns 1 session. Delete it first; a harness can only be deleted after all of its sessions are deleted.'
+    );
+    expect(harnessDeleteHint('alpha')?.textContent).toBe(statusDetail());
+    expect(harnessDeleteHint('alpha')?.getAttribute('role')).toBe('alert');
+    expect(deleteFor('alpha').disabled).toBe(false);
+
+    const bar = dashboard();
+    expect([...bar.querySelectorAll<HTMLElement>('.session-pill')].map((node) => node.dataset.sessionId)).toEqual([
+        'chat-concurrent-alpha'
+    ]);
+    closeDashboard();
+
+    // The one-shot conflict is gone on retry: two presses enumerate/delete the concurrent
+    // session, then send the harness DELETE. No stale arm or lock survives the failure.
+    await deleteHarnessRow('alpha');
+
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([
+        { url: '/v1/harness/sessions/chat-a', method: 'DELETE' },
+        { url: '/v1/harness/harnesses/alpha', method: 'DELETE' },
+        { url: '/v1/harness/sessions/chat-concurrent-alpha', method: 'DELETE' },
+        { url: '/v1/harness/harnesses/alpha', method: 'DELETE' }
+    ]);
+    expect(document.querySelectorAll('.harness-row[data-harness="alpha"]')).toHaveLength(0);
+    expect(statusState()).toBe('idle');
+    expect(statusDetail()).toBe('deleted alpha');
+});
+
+it('refreshes required-card policy when the directory is re-read', async () => {
+    const presets = [descriptor('alpha')];
+    const calls = stubServer({
+        presets,
+        sessions: [snapshot('chat-a', 'alpha')],
+        conflictFor: 'alpha'
+    });
+    await boot();
+
+    deleteFor('alpha').click();
+    await flush();
+    // Change the server's catalogue while the confirmation is armed. The local descriptor
+    // is intentionally still deletable for this cascade; the post-conflict refresh must
+    // repaint the card as required before a retry can arm it again.
+    presets[0] = { ...presets[0], required: true };
+    deleteFor('alpha').click();
+    await flush();
+    await flush();
+
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([
+        { url: '/v1/harness/sessions/chat-a', method: 'DELETE' },
+        { url: '/v1/harness/harnesses/alpha', method: 'DELETE' }
+    ]);
+    expect(rowFor('alpha').dataset.required).toBe('true');
+    expect(deleteFor('alpha').disabled).toBe(true);
+    expect(deleteFor('alpha').title).toBe(requiredDeleteReason);
+
+    const conflictMessage =
+        'delete harness: Harness "alpha" still owns 1 session. Delete it first; a harness can only be deleted after all of its sessions are deleted.';
+    expect(statusDetail()).toBe(conflictMessage);
+    expect(harnessDeleteHint('alpha')?.textContent).toBe(`${requiredDeleteReason} ${conflictMessage}`);
 });
 
 // ---------------------------------------------------------------------------

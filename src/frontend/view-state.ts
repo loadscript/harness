@@ -769,6 +769,28 @@ export const applyOpsToDisplay = (
     for (const op of ops) void applyOpToDisplay(display, turnId, op, pending);
 };
 
+// Resolve one row against the row already held by a document or record cache.
+// The result is the row that should win: stamped rows are monotonic by `updatedAt`,
+// equal stamps still apply, and an optimistic receipt never outranks a stamped row.
+// Keeping this decision beside `upsertSummary` lets the shell's separate record
+// cache use exactly the same ordering rule as the document it mirrors.
+//
+// T47: a submit receipt is stamped with the LOCAL clock (`accepted_at`), so it can
+// outrank a server row numerically without being authoritative. A stamped row for
+// the same id always replaces an optimistic one; an optimistic row still paints
+// when nothing stamped exists. This mirrors `ui/turns.ts` `setCompiledSummary`.
+export const mergeSummary = (known: TurnSummary | undefined, incoming: TurnSummary): TurnSummary => {
+    const knownOptimistic = (known as (TurnSummary & { optimistic?: boolean }) | undefined)?.optimistic === true;
+    const incomingOptimistic = (incoming as TurnSummary & { optimistic?: boolean }).optimistic === true;
+
+    if (known !== undefined) {
+        if (incomingOptimistic && !knownOptimistic) return known;
+        if (!knownOptimistic && isNewerSummary(known, incoming)) return known;
+    }
+
+    return incoming;
+};
+
 // Upsert one summary into the view's row list: replace in place by id (order is the
 // server's recorded order, never re-sorted locally), append when new.
 //
@@ -793,21 +815,18 @@ export const upsertSummary = (view: SessionView | SessionViewSummary, summary: T
     const index = rows.findIndex((row) => row.id === summary.id);
 
     // Both rows of the same id, read once: the row this document holds and the one arriving.
+    // `mergeSummary` owns the T47 optimistic escape hatch and the monotonic guard, so the
+    // shell can apply the identical decision to its independent record cache.
     const known = rows[index] as TurnSummary & { optimistic?: boolean };
     const incoming = summary as TurnSummary & { optimistic?: boolean };
+    const merged = mergeSummary(known, incoming);
 
-    // T47 (the mirror of the tile rule in ./ui/turns.ts `setCompiledSummary`): an OPTIMISTIC
-    // row loses to any stamped row for the same id, no matter what `accepted_at` says. The
-    // receipt is stamped with the LOCAL clock, so on a machine running ahead of the server it
-    // outranked the `streaming`/`done` row the observer had already delivered and the tile fell
-    // back to `queued` forever. A receipt is a placeholder: it may paint a row that does not
-    // exist yet (append below) and nothing else.
-    if (index >= 0 && incoming.optimistic === true && known.optimistic !== true) return;
+    // A known row wins when the incoming row is stale or optimistic. Equal stamps
+    // produce a different incoming object and therefore still replace the old row.
+    if (merged === known) return;
 
-    if (index >= 0 && known.optimistic !== true && isNewerSummary(known, summary)) return;
-
-    if (index < 0) rows.push(summary);
-    else rows[index] = summary;
+    if (index < 0) rows.push(incoming);
+    else rows[index] = merged;
 
     // Keep `displays` self-consistent: `SessionView.displays` is documented as
     // present ONLY for turns named in `turns`.

@@ -78,7 +78,7 @@ const byClass = <K extends keyof HTMLElementTagNameMap>(
 };
 
 // Mounts the shell with a SAVED session so `paintComposerTarget` runs against a real
-// snapshot (a brand-new session has no threads, which is the hidden-label case).
+// snapshot, including the valid zero-turn/zero-thread fresh-session shape.
 const mount = async (session: SessionSnapshot): Promise<void> => {
     localStorage.setItem(SESSION_KEY, 's1');
     vi.stubGlobal(
@@ -180,20 +180,19 @@ it('floats the routing label on the frame and puts the agent button on its left'
     ]);
 });
 
-it('hides the label and its notch padding when a session has nothing to distinguish', async () => {
+it('paints the new-thread label and notch for an adopted empty session', async () => {
     await mount(snapshot());
 
     const field = byClass('.composer-field', 'div');
     const label = byClass('.composer-target', 'p');
     const input = byClass('.composer-input', 'div');
 
-    // R15: no label row and no reserved notch => the idle frame is one input line.
-    expect(label.hidden).toBe(true);
+    // A fresh server session has zero turns/threads, but its next submit still
+    // opens a new thread. The label, notch and accessible description must agree.
+    expect(label.hidden).toBe(false);
     expect(label.textContent).toBe('New thread (m1)');
-    expect(field.dataset.target).toBe('false');
-    // A description that pointed at a display:none node would be dropped by AT; the
-    // attribute is removed instead so the field's accessible name is just its label.
-    expect(input.hasAttribute('aria-describedby')).toBe(false);
+    expect(field.dataset.target).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe('composer-target');
     expect(input.getAttribute('aria-label')).toBe('Task message');
 
     // R16 is width-independent: the agent button is still the frame's first control.
@@ -240,23 +239,22 @@ it('measures the notched label onto the input text column', async () => {
     expect(label.style.left).toBe('83px');
 });
 
-it('clears the measured left when the label is hidden', async () => {
+it('keeps the measured left while an empty session label is visible', async () => {
     await mount(snapshot());
 
     const label = byClass('.composer-target', 'p');
     const input = byClass('.composer-input', 'div');
 
-    // A measurement left over from a LABELED state must not survive into the hidden
-    // one: `[hidden]` is `display: none`, so `offsetLeft` reads 0 while hidden and the
-    // next painted label would otherwise start from a stale x instead of the fallback.
+    // The adopted session keeps its new-thread label visible, so a resize must
+    // re-measure it rather than clearing the offset as a hidden-label paint would.
     Object.defineProperty(input, 'offsetLeft', { value: 80, configurable: true });
     input.style.paddingLeft = '8px';
     label.style.left = '83px';
 
     window.dispatchEvent(new Event('resize'));
 
-    expect(label.hidden).toBe(true);
-    expect(label.style.left).toBe('');
+    expect(label.hidden).toBe(false);
+    expect(label.style.left).toBe('83px');
 });
 
 // --- stylesheet contract ----------------------------------------------------

@@ -2,8 +2,8 @@
 //
 // The visual is CSS, so jsdom cannot compute it; this test reads the stylesheet
 // source and pins the properties that make the ring work and stay accessible:
-//   - a fixed conic rotor animated only by `transform`, with no registered
-//     paint-only custom property;
+//   - a diagonal-covering square rotor animated only by `transform`, with no
+//     registered paint-only custom property;
 //   - the accepted 0–250deg transparent / 330deg accent / 360deg light-accent arc;
 //   - a 1px fixed outer mask with pointer-events: none and the tile border as track;
 //   - quiet/silent hosts retain the arc but stop the rotor animation;
@@ -38,6 +38,7 @@ it('keeps the accepted conic arc behind a fixed mask and rotates only transform'
 
     // The outer element stays shaped by the host and clips the oversized rotor.
     expect(ring).toContain('position: absolute');
+    expect(ring).toContain('container-type: size');
     expect(ring).toContain('inset: 0');
     expect(ring).toContain('display: none');
     expect(ring).toContain('overflow: hidden');
@@ -46,9 +47,15 @@ it('keeps the accepted conic arc behind a fixed mask and rotates only transform'
     expect(ring).toContain('mask-composite: exclude');
     expect(ring).toContain('pointer-events: none');
 
-    // Exact accepted arc, now at a fixed angle. The 2x centred rotor covers a
-    // rotating host of any aspect ratio before the fixed outer mask clips it.
-    expect(rotor).toContain('inset: -50%');
+    // Exact accepted arc, now at a fixed angle. The square's side is 150% of
+    // the larger container axis, exceeding sqrt(2) * max(W, H) at every aspect
+    // ratio; its incircle therefore covers the host throughout rotation.
+    expect(rotor).toContain('top: 50%');
+    expect(rotor).toContain('left: 50%');
+    expect(rotor).toContain('inline-size: max(150cqw, 150cqh)');
+    expect(rotor).toContain('aspect-ratio: 1');
+    expect(rotor).toContain('translate: -50% -50%');
+    expect(rotor).not.toContain('inset: -50%');
     expect(rotor).toContain('from 0deg');
     expect(rotor).toContain('transparent 0deg');
     expect(rotor).toContain('transparent 250deg');
@@ -63,22 +70,27 @@ it('keeps the accepted conic arc behind a fixed mask and rotates only transform'
 
     // Host-state visibility keeps the mount out of idle layouts without a second
     // imperative paint path. The tile border remains the dim track.
-    expect(blockOf(".agent-tile[data-activity='active'] > .activity-ring {")).toContain('inset: -1px');
-    expect(blockOf(".agent-tile[data-activity='active'] > .activity-ring {")).toContain('display: block');
+    expect(blockOf(".agent-tile[data-activity='active'] > .activity-ring,")).toContain('inset: -1px');
+    expect(blockOf(".agent-tile[data-activity='active'] > .activity-ring,")).toContain('display: block');
     expect(blockOf('.agent-tile {')).toContain('border: 1px solid var(--border)');
 });
 
-it('stops quiet and silent rotors without withdrawing the live ring', () => {
-    expect(
-        blockOf(":is(.tile, .thread-tile):not(.is-expanded)[data-quiet] > .activity-ring,")
-    ).toContain('opacity: 0.5');
+it('reveals agent active, quiet and silent rings and stops only quiet rotation', () => {
+    for (const state of ['active', 'quiet', 'silent']) {
+        const reveal = blockOf(`.agent-tile[data-activity='${state}'] > .activity-ring`);
+        expect(reveal).toContain('inset: -1px');
+        expect(reveal).toContain('display: block');
+    }
+
+    const quiet = blockOf(":is(.tile, .thread-tile):not(.is-expanded)[data-quiet] > .activity-ring,");
+    expect(quiet).toContain('opacity: 0.5');
     expect(
         blockOf(":is(.tile, .thread-tile):not(.is-expanded)[data-quiet] > .activity-ring > .activity-ring-rotor,")
     ).toContain('animation: none');
-    expect(
-        blockOf(":is(.tile, .thread-tile):not(.is-expanded)[data-quiet='silent'] > .activity-ring,")
-    ).toContain('opacity: 0.3');
-    expect(css).toContain(".agent-tile[data-activity='silent'] > .activity-ring {");
+
+    const silent = blockOf(":is(.tile, .thread-tile):not(.is-expanded)[data-quiet='silent'] > .activity-ring,");
+    expect(silent).toContain('opacity: 0.3');
+    expect(blockOf(".agent-tile[data-activity='silent'] > .activity-ring")).toContain('display: block');
 });
 
 it('keeps a static ring under reduced motion and an outline under forced colors', () => {
@@ -90,9 +102,12 @@ it('keeps a static ring under reduced motion and an outline under forced colors'
 
     expect(css).toContain('@media (forced-colors: active)');
     expect(css).toMatch(
-        /@media \(forced-colors: active\)[\s\S]*?\.agent-tile\[data-activity='active'\] \{[\s\S]*?outline: 2px solid CanvasText;/
+        /@media \(forced-colors: active\)[\s\S]*?\.agent-tile\[data-activity='active'\],[\s\S]*?outline: 2px solid CanvasText;/
     );
     expect(css).toMatch(
         /@media \(forced-colors: active\)[\s\S]*?\.agent-tile\[data-activity='active'\] > \.activity-ring,[\s\S]*?display: none;/
     );
+    const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
+    expect(forced).toContain(".agent-tile[data-activity='quiet'] > .activity-ring");
+    expect(forced).toContain(".agent-tile[data-activity='silent'] > .activity-ring");
 });

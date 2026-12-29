@@ -10,9 +10,11 @@
 //
 // Keeping the mask on the outer element is essential for the rounded rectangular
 // turn/thread tiles: rotating the old masked pseudo-element itself would rotate
-// the rounded window as well. The rotor is 200% wide and high and centred, so
-// every rotation of that rectangle still contains the host's 100% x 100% box.
-// The outer mask clips it back to the exact one-pixel activity border.
+// the rounded window as well. The outer is a size container; the rotor is a
+// centred square with side max(150cqw, 150cqh), i.e. 150% of the larger outer
+// dimension. That side exceeds the host diagonal at any aspect ratio, so its
+// incircle contains the host throughout rotation. The outer mask clips the
+// gradient back to the exact one-pixel activity border.
 //
 // One mount per host is intentional. Host constructors call this helper during
 // creation; `paintActivity` and the turn state writer change only the host state

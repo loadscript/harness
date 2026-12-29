@@ -556,6 +556,16 @@ it('creates the conversation on the server from the header `+`, without opening 
         'Send a task below to start this harness.'
     );
 
+    // The fresh session has no roster yet, but the composer still promises a new
+    // thread and exposes the same notched label to the input's accessibility tree.
+    const freshTarget = document.querySelector<HTMLElement>('.composer-target');
+    expect(freshTarget?.textContent).toBe('New thread (m1)');
+    expect(freshTarget?.hidden).toBe(false);
+    expect(document.querySelector<HTMLElement>('.composer-field')?.dataset.target).toBe('true');
+    expect(document.querySelector<HTMLElement>('.composer-input')?.getAttribute('aria-describedby')).toBe(
+        'composer-target'
+    );
+
     // The directory gained the new conversation, and the OLD one is no longer active.
     expect(pillIds(dashboard())).toEqual(['s1', 's-fresh']);
     expect(

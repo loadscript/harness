@@ -494,13 +494,14 @@ it('does not restore a # chip whose target was deleted while the submit was in f
     // The LEARNED deletion drops the focus (main.ts `applySnapshot`, immediately after
     // `reconcile`): the board re-focuses `thread-1` because that pending optimistic row
     // names it, and the shell then clears that focus because the roster diff
-    // TOMBSTONED the id. With no focus, `resolveSubmitTarget` reports `{ mode: 'new' }`,
-    // so the routing text is the literal `New thread`. `paintComposerTarget` also
-    // hides the line here: a `new` target in a session whose roster is now empty is
-    // exactly the "nothing to distinguish from" case (`hidden` + `data-target=false`).
+    // TOMBSTONED the id. With no focus, `resolveSubmitTarget` reports `{ mode: 'new' }`.
+    // The adopted session still has a real next-submit destination, so the label and
+    // its notch stay visible even though the roster is empty.
     expect(target()).toBe('New thread (m1)');
-    expect(targetHidden()).toBe(true);
+    expect(targetHidden()).toBe(false);
     expect(byClass('.composer-target', 'p').dataset.mode).toBe('new');
+    expect(byClass('.composer-field', 'div').dataset.target).toBe('true');
+    expect(byClass('.composer-input', 'div').getAttribute('aria-describedby')).toBe('composer-target');
     // The held POST is untouched by the deletion snapshot: still one request.
     expect(stub.tasks).toEqual([
         {
@@ -524,10 +525,10 @@ it('does not restore a # chip whose target was deleted while the submit was in f
     expect(input.textContent?.trim()).toBe('follow up');
 
     // The rejection does not resurrect the focus either: its optimistic row is marked
-    // `error` rather than re-focused, so the routing line still reads `New thread` and
-    // the line stays hidden (empty roster + `new` mode).
+    // `error` rather than re-focused, so the routing line still reads `New thread`.
+    // The empty roster does not hide the destination of a real session.
     expect(target()).toBe('New thread (m1)');
-    expect(targetHidden()).toBe(true);
+    expect(targetHidden()).toBe(false);
 
     // Exactly one tile survives: the revoked submit's optimistic row. It is still
     // unbound (`data-turn-id` absent — the server never assigned an id), still

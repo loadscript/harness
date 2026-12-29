@@ -478,6 +478,9 @@ export type HarnessDescriptor = {
     // only: every harness in the in-memory registry is an editable application copy
     // of a template or a client-created harness.
     builtin: boolean;
+    // Deployment policy, independent of `builtin`: required custom manifest descriptors are still
+    // protected and cannot be deleted until the deployment changes.
+    required: boolean;
     // COMPATIBILITY ONLY (R20.1): always true. Every registry entry is editable —
     // the shipped templates are starting copies, and PATCH produces a new immutable
     // entry. Retained because existing clients read the field; a client must not
@@ -562,17 +565,15 @@ export type UpdateHarnessRequest = {
 
 // Response of DELETE /harnesses/:name (T5).
 //
-// Removes the harness from the catalogue — a shipped built-in exactly like a
-// user-created one. Deliberately minimal, like the other destructive routes: the
-// authoritative record is the database (the entry is gone, and a built-in's name is
-// kept in `deleted` so a restart does not re-ship it), not a second copy of the
-// harness on this route. The UI already holds the list it needs to repaint.
+// Removes the harness from the catalogue. Built-in and native-manifest descriptors receive a
+// durable tombstone so restart composition cannot re-seed them; an unrelated user-created saved
+// row is removed by deleting its row. The UI already holds the list it needs to repaint.
 //
-// Status contract: 200 `{ deleted: true }`; 404 for an unknown name AND for a name
-// that is already deleted (a repeat delete did not remove anything). Existing
-// sessions are untouched — each one runs, and a saved one restores from, the
-// definition it captured — so deleting a harness with live or saved conversations is
-// not an error.
+// Status contract: 200 `{ deleted: true }`; 404 for an unknown/already-deleted name or an
+// alias-only delete; 409 when the deployment requires the card or when live/restored sessions
+// (including an in-flight session removal) still own it. The 409 message reports the distinct
+// session count and the client must delete those sessions first. A durable-write failure is 500
+// and leaves the previous registry view in place.
 export type DeleteHarnessResult = {
     deleted: true;
 };

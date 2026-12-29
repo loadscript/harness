@@ -144,6 +144,10 @@
 //     describe a turn whose optimistic tile is still unbound (`claim`).
 
 import type {
+    BackgroundInstance,
+    BackgroundInstanceKind,
+    BackgroundInstanceListResponse,
+    DeleteBackgroundInstanceResult,
     DeleteThreadResult,
     HarnessEvent,
     HarnessUsage,
@@ -759,6 +763,15 @@ export type TurnBoardOptions = {
         blockId: string;
         sessionId?: string;
     }) => Promise<TurnBlockDetail>;
+    // One session-scoped inventory read feeds every context-bar surface. The
+    // board dedupes/stales the request; individual segments never fetch.
+    listBackgroundInstances?: (sessionId: string) => Promise<BackgroundInstanceListResponse>;
+    // Kill one browser/canvas entry without cancelling its owning thread/call.
+    killBackgroundInstance?: (
+        sessionId: string,
+        kind: BackgroundInstanceKind,
+        instanceId: string
+    ) => Promise<DeleteBackgroundInstanceResult>;
     // Transcript bytes for the section image inspector/dialog. The board checks its
     // cached document first and asks the shell to refresh on a miss or stale selection.
     loadThreadTranscript?: (input: {
@@ -1893,6 +1906,10 @@ type ContextBarSurface = {
     placeTail: (flow: HTMLElement | undefined, pending?: HTMLElement) => void;
     /** Repaint the dialog this surface owns from the section's current metadata. */
     refresh: () => void;
+    /** Rejoin the board's cached inventory without re-reading recorded text. */
+    refreshBackground: () => void;
+    /** Whether this surface currently exposes a badge or an open instance dialog. */
+    backgroundVisible: () => boolean;
     /** Refresh only an open inspector's image when its step media changed. */
     refreshImages: () => void;
     /** Re-derive the latest image button/dialog from this section's current nodes. */
@@ -2580,6 +2597,27 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // provenance). Declared here because the transcript fallback and the delete
     // transport both consult it.
     let boundSession: string | undefined;
+
+    // The background registry is ONE session-scoped resource for the whole
+    // board. Every section surface reads this cache; none owns a request or a
+    // timer. The set is board-wide because delegated cards live in different
+    // tiles, while a segment dialog still belongs to its own surface.
+    const backgroundSurfaces = new Set<ContextBarSurface>();
+    let backgroundInventory: BackgroundInstance[] = [];
+    // UUIDs are session-unique. A successful manual kill stays tombstoned for
+    // this board/session so a late or eventually-consistent GET cannot resurrect
+    // the badge after the reader killed the last instance.
+    const backgroundKilled = new Set<string>();
+    // Owner/kind index: threadId + callId + browser|canvas. Threadless and
+    // call-less entries stay out of this map because no segment can own them.
+    const backgroundInventoryByOwner = new Map<string, BackgroundInstance[]>();
+    let backgroundInventoryLoadedSession: string | undefined;
+    let backgroundInventoryTicket = 0;
+    let backgroundInventoryRequest: Promise<void> | undefined;
+    let backgroundInventoryTimer: number | undefined;
+    let backgroundDestroyed = false;
+    const BACKGROUND_INSTANCE_POLL_MS = 2_000;
+
     // Identity for this board's open transcript. Only this board's roster updates
     // refresh it; another view with a coincidentally equal thread id cannot.
     const transcriptScope = {};
@@ -2617,6 +2655,134 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     const currentSessionId = (): string | undefined =>
         sessionSnapshot?.id ?? sessionView?.id ?? boundSession;
 
+    const stopBackgroundPolling = (): void => {
+        if (backgroundInventoryTimer === undefined) return;
+        window.clearInterval(backgroundInventoryTimer);
+        backgroundInventoryTimer = undefined;
+    };
+
+    const backgroundSurfaceIsVisible = (): boolean =>
+        [...backgroundSurfaces].some((surface) => surface.backgroundVisible());
+
+    const backgroundOwnerKey = (threadId: string, callId: string, kind: BackgroundInstanceKind): string =>
+        `${threadId}\u0000${callId}\u0000${kind}`;
+
+    const rebuildBackgroundOwnerMap = (): void => {
+        backgroundInventoryByOwner.clear();
+        for (const instance of backgroundInventory) {
+            if (instance.threadId === undefined || instance.callId === undefined) continue;
+            const key = backgroundOwnerKey(instance.threadId, instance.callId, instance.kind);
+            const owned = backgroundInventoryByOwner.get(key) ?? [];
+            owned.push(instance);
+            backgroundInventoryByOwner.set(key, owned);
+        }
+    };
+
+    /** Poll only while at least one badge or open instance dialog is visible. */
+    const syncBackgroundPolling = (): void => {
+        stopBackgroundPolling();
+        if (
+            backgroundDestroyed ||
+            boundSession === undefined ||
+            options.listBackgroundInstances === undefined ||
+            !backgroundSurfaceIsVisible()
+        )
+            return;
+
+        backgroundInventoryTimer = window.setInterval(() => {
+            if (!backgroundSurfaceIsVisible()) {
+                stopBackgroundPolling();
+                return;
+            }
+            void refreshBackgroundInventory(true);
+        }, BACKGROUND_INSTANCE_POLL_MS);
+    };
+
+    /** Repaint badges and the independent dialog section from the cached inventory. */
+    const refreshBackgroundSurfaces = (): void => {
+        for (const surface of [...backgroundSurfaces]) surface.refreshBackground();
+        syncBackgroundPolling();
+    };
+
+    /**
+     * Fetch once for the bound session. A normal surface sync reuses the request
+     * (or the loaded cache); an explicit dialog open/kill forces a newer request
+     * and its ticket invalidates every older response.
+     */
+    const refreshBackgroundInventory = (force = false, includeLoaded = false): Promise<void> => {
+        const sessionId = boundSession;
+        const loader = options.listBackgroundInstances;
+        if (backgroundDestroyed || sessionId === undefined || loader === undefined) return Promise.resolve();
+        if (!force && !includeLoaded && backgroundInventoryLoadedSession === sessionId) return Promise.resolve();
+        // Surface sync uses includeLoaded so a newly painted segment can discover
+        // a newly started instance. The in-flight request is still shared by all
+        // surfaces in that pass: one session read, never one read per segment.
+        if (!force && backgroundInventoryRequest !== undefined) return backgroundInventoryRequest;
+
+        const ticket = ++backgroundInventoryTicket;
+        const request = (async (): Promise<void> => {
+            try {
+                const response = await loader(sessionId);
+                if (backgroundDestroyed || ticket !== backgroundInventoryTicket || boundSession !== sessionId) return;
+
+                backgroundInventory = Array.isArray(response.instances)
+                    ? response.instances.filter(
+                          (instance) =>
+                              instance !== null &&
+                              typeof instance === 'object' &&
+                              (instance.kind === 'browser' || instance.kind === 'canvas') &&
+                              typeof instance.id === 'string' &&
+                              !backgroundKilled.has(`${instance.kind}\u0000${instance.id}`)
+                      )
+                    : [];
+                rebuildBackgroundOwnerMap();
+                backgroundInventoryLoadedSession = sessionId;
+            } catch {
+                // Inventory failure is deliberately quiet. Keep a previous good
+                // cache for retryable polling; an initial failure has no badge.
+                if (backgroundDestroyed || ticket !== backgroundInventoryTicket || boundSession !== sessionId) return;
+                if (backgroundInventoryLoadedSession !== sessionId) {
+                    backgroundInventory = [];
+                    rebuildBackgroundOwnerMap();
+                }
+            } finally {
+                if (ticket === backgroundInventoryTicket) {
+                    backgroundInventoryRequest = undefined;
+                    refreshBackgroundSurfaces();
+                }
+            }
+        })();
+        backgroundInventoryRequest = request;
+
+        return request;
+    };
+
+    const killBackgroundInstanceForSession = async (
+        instance: BackgroundInstance,
+        sessionId: string | undefined
+    ): Promise<DeleteBackgroundInstanceResult> => {
+        if (sessionId === undefined) throw new Error('this board has no session for background instances');
+        const kill = options.killBackgroundInstance;
+        if (kill === undefined) throw new Error('manual kill is not wired for this board');
+
+        const receipt = await kill(sessionId, instance.kind, instance.id);
+        // A late kill still deletes the old session's instance, but it must not
+        // mutate the inventory of a session opened in the meantime.
+        if (backgroundDestroyed || boundSession !== sessionId) return receipt;
+
+        backgroundKilled.add(`${instance.kind}\u0000${instance.id}`);
+        backgroundInventory = backgroundInventory.filter(
+            (candidate) => candidate.kind !== instance.kind || candidate.id !== instance.id
+        );
+        rebuildBackgroundOwnerMap();
+        refreshBackgroundSurfaces();
+        // Supersede any poll that started before the kill, then read the new
+        // authoritative registry. The dialog has already removed this entry.
+        void refreshBackgroundInventory(true);
+
+        return receipt;
+    };
+
     const isDeleting = (threadId: string): boolean => {
         const sessionId = currentSessionId();
         return sessionId !== undefined && deletingRequests.has(deletionKey(sessionId, threadId));
@@ -2646,7 +2812,36 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     const transcriptEntryOf = (threadId: string | undefined): SessionThreadEntry | undefined => {
         if (threadId === undefined || threadId.length === 0) return undefined;
 
-        return roster.find((candidate) => candidate.id === threadId);
+        const entry = roster.find((candidate) => candidate.id === threadId);
+        if (entry !== undefined) return entry;
+
+        // A hard-detached thread can survive only as turn records after a reload.
+        // Absence from the roster is NOT a deletion verdict on a cold load, so
+        // synthesize a host identity from those records instead of hiding the
+        // action bar. The real turn rows still supply running/queued protection.
+        const recorded: readonly ThreadProtectionRow[] =
+            sessionSnapshot?.turns ??
+            (sessionView === undefined ? undefined : summariesOf(sessionView)) ??
+            turns
+                .map((turn) => turn.source())
+                .filter((turn): turn is SessionTurn => turn !== undefined);
+        const orphanTurns = recorded.filter((turn) => turnThreadIdOf(turn) === threadId);
+        if (orphanTurns.length === 0) return undefined;
+
+        const label = orphanTurns
+            .map((turn) => turnThreadLabelOf(turn))
+            .find((candidate) => candidate !== undefined);
+
+        return {
+            id: threadId,
+            // No owner is knowable without the roster. threadNameOf deliberately
+            // falls back to the opaque id (or the recorded threadLabel) here.
+            agent: '',
+            origin: 'host',
+            status: 'idle',
+            sequence: 0,
+            ...(label === undefined ? {} : { label })
+        };
     };
 
     // Raw `SessionThread` for a roster entry, used by the standalone fallback when
@@ -2742,9 +2937,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         [];
 
     // Delete protection is recomputed from the freshest roster/turns the board
-    // holds. A missing entry is not deletable through this surface.
+    // holds. A missing roster entry is deletable only when turn records prove an
+    // orphan thread exists; an unknown id remains protected.
     const deleteProtectionFor = (threadId: string): ThreadDeleteProtection | undefined => {
-        const entry = roster.find((candidate) => candidate.id === threadId);
+        const entry = transcriptEntryOf(threadId);
         if (entry === undefined) return 'default';
 
         const protection = threadDeleteProtectionOf(entry, roster, transcriptTurnsNow());
@@ -2774,7 +2970,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     const requestThreadDelete = (threadId: string): void => {
         if (isDeleting(threadId)) return;
 
-        const entry = roster.find((candidate) => candidate.id === threadId);
+        const entry = transcriptEntryOf(threadId);
         if (
             entry === undefined ||
             // Nothing to send when there is no transport: an unwired host keeps its
@@ -2798,7 +2994,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         const sessionId = currentSessionId();
         if (sessionId !== undefined && isDeleting(threadId)) return;
 
-        const entry = roster.find((candidate) => candidate.id === threadId);
+        const entry = transcriptEntryOf(threadId);
         if (
             entry === undefined ||
             entry.origin === 'agent' ||
@@ -2866,7 +3062,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         if (isStopping(threadId)) return;
 
         const sessionId = currentSessionId();
-        const entry = roster.find((candidate) => candidate.id === threadId);
+        const entry = transcriptEntryOf(threadId);
         if (
             entry === undefined ||
             // An `agent:<name>` conversation is internal plumbing: it has no Stop either,
@@ -2926,7 +3122,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         if (isResuming(threadId)) return;
 
         const sessionId = currentSessionId();
-        const entry = roster.find((candidate) => candidate.id === threadId);
+        const entry = transcriptEntryOf(threadId);
         if (
             entry === undefined ||
             // Nothing to resume unless the SERVER's state says this conversation is halted with an
@@ -9675,6 +9871,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
          */
         const createContextBarSurface = (host: HTMLElement): ContextBarSurface => {
             let model: ContextBarModel | undefined;
+            // Keep the pure server model separate from the inventory-enriched
+            // copy so a poll never changes the recorded-text fingerprint.
+            let baseModel: ContextBarModel | undefined;
             let bar: ContextBar | undefined;
             // The one segment dialog THIS surface opened. Kept so a metadata change can
             // refresh it and a teardown can close it — never so that a second one can stack.
@@ -10279,9 +10478,98 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 compiledSections.get(block.sectionId)?.compiledSection ??
                 (currentSection?.id === block.sectionId ? currentSection : undefined);
 
+            /**
+             * Join inventory through the SAME section/step projection as the
+             * detail dialog. ContextBlock.callId is not populated by the current
+             * projectors, so it is deliberately not used here. Delegated sections
+             * resolve through sectionForBlock + threadForSection, not currentSection.
+             * runScope is compared only when both sides expose it; the compact
+             * DisplayStep currently does not, avoiding false negatives.
+             */
+            const backgroundInstancesForBlock = (block: ContextBlock): BackgroundInstance[] => {
+                const section = sectionForBlock(block);
+                const step = stepForBlock(section, block);
+                const threadId = threadForSection(section) ?? (section === currentSection ? currentThreadId : undefined);
+                const callId = step?.callId;
+                if (threadId === undefined || threadId.length === 0 || callId === undefined || callId.length === 0)
+                    return [];
+
+                const stepRunScope = (step as DisplayStep & { runScope?: string }).runScope;
+                const owned = [
+                    ...(backgroundInventoryByOwner.get(backgroundOwnerKey(threadId, callId, 'browser')) ?? []),
+                    ...(backgroundInventoryByOwner.get(backgroundOwnerKey(threadId, callId, 'canvas')) ?? [])
+                ];
+
+                return owned.filter((instance) =>
+                    instance.runScope === undefined ||
+                    stepRunScope === undefined ||
+                    instance.runScope === stepRunScope
+                );
+            };
+
+            const backgroundSignature = (instance: BackgroundInstance): string =>
+                JSON.stringify([
+                    instance.kind,
+                    instance.id,
+                    instance.threadId ?? null,
+                    instance.callId ?? null,
+                    instance.runScope ?? null,
+                    instance.startedAt,
+                    instance.url ?? null,
+                    instance.title ?? null,
+                    instance.width ?? null,
+                    instance.height ?? null,
+                    instance.revision ?? null,
+                    instance.ops ?? null
+                ]);
+
+            const sameBackgroundInstances = (
+                left: readonly BackgroundInstance[] | undefined,
+                right: readonly BackgroundInstance[] | undefined
+            ): boolean => {
+                const a = left ?? [];
+                const b = right ?? [];
+                return (
+                    a.length === b.length &&
+                    a.every((instance, index) => {
+                        const other = b[index];
+                        return other !== undefined && backgroundSignature(instance) === backgroundSignature(other);
+                    })
+                );
+            };
+
+            const sameBackgroundMap = (
+                left: ContextBarModel['backgroundByBlock'],
+                right: ContextBarModel['backgroundByBlock']
+            ): boolean => {
+                const a = Object.keys(left ?? {});
+                const b = Object.keys(right ?? {});
+                return (
+                    a.length === b.length &&
+                    a.every(
+                        (id) =>
+                            Object.prototype.hasOwnProperty.call(right ?? {}, id) &&
+                            sameBackgroundInstances(left?.[id], right?.[id])
+                    )
+                );
+            };
+
+            const enrichBackgroundModel = (next: ContextBarModel): ContextBarModel => {
+                const backgroundByBlock: Record<string, BackgroundInstance[]> = {};
+                for (const block of next.blocks) {
+                    const instances = backgroundInstancesForBlock(block);
+                    if (instances.length > 0) backgroundByBlock[block.id] = instances;
+                }
+
+                return Object.keys(backgroundByBlock).length === 0
+                    ? next
+                    : { ...next, backgroundByBlock };
+            };
+
             // Opens one segment's full detail: the ONLY place the block route is called.
             const openSegment = (input: ContextBarActivateInput): void => {
                 const loader = options.loadBlockDetail;
+                const originSession = boundSession;
                 // The block names its own turn (the route's key), and an optimistic tile has
                 // no `serverId` yet, so the block's value is the primary and the tile's is the
                 // fallback — never a guess from stream position. A delegated segment carries
@@ -10311,16 +10599,30 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                         if (mediaIndex === undefined) return undefined;
 
                         return images.resolve(step, mediaIndex, refresh);
+                    },
+                    backgroundInstances: backgroundInstancesForBlock(input.block),
+                    killBackgroundInstance: (instance) => killBackgroundInstanceForSession(instance, originSession),
+                    onClose: () => {
+                        if (detail?.dialog === dialog) {
+                            detail = undefined;
+                            delete host.dataset.open;
+                        }
+                        syncBackgroundPolling();
                     }
                 });
 
                 detail = {
                     dialog,
                     fingerprint: blockDetailFingerprintOf(input.block),
-                    imageFingerprint: imageFingerprintForBlock(currentSection, input.block),
+                    imageFingerprint: imageFingerprintForBlock(sectionForBlock(input.block), input.block),
                     block: input.block
                 };
                 host.dataset.open = dialog.blockId;
+                // The dialog opens with the cached join immediately; the forced
+                // session read then refreshes this section without touching the
+                // recorded-text request/fingerprint path.
+                refreshBackgroundSurfaces();
+                void refreshBackgroundInventory(true);
             };
 
             // Repaint the open segment from this section's CURRENT metadata, and only when that
@@ -10349,13 +10651,37 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 }
 
                 const fingerprint = blockDetailFingerprintOf(next);
-                const imageFingerprint = imageFingerprintForBlock(currentSection, next);
+                const imageFingerprint = imageFingerprintForBlock(sectionForBlock(next), next);
                 if (fingerprint === open.fingerprint && imageFingerprint === open.imageFingerprint) return;
 
                 const textChanged = fingerprint !== open.fingerprint;
                 detail = { dialog: open.dialog, fingerprint, imageFingerprint, block: next };
                 if (textChanged) open.dialog.refresh(next);
                 else open.dialog.refreshImage();
+            };
+
+            /** Inventory-only repaint: no block-detail request or fingerprint invalidation. */
+            const refreshBackground = (): void => {
+                if (baseModel === undefined) {
+                    detail?.dialog.refreshBackground([]);
+                    syncBackgroundPolling();
+                    return;
+                }
+
+                const nextModel = enrichBackgroundModel(baseModel);
+                const changed = !sameBackgroundMap(model?.backgroundByBlock, nextModel.backgroundByBlock);
+                model = nextModel;
+                // Do not rebuild DOM buttons for an unchanged empty map. Besides
+                // avoiding needless work, this preserves the activated button's
+                // event delegation when the dialog opens or a poll returns.
+                if (changed && model.available && bar !== undefined) bar.setModel(model);
+
+                const open = detail;
+                if (open !== undefined && open.dialog.isOpen()) {
+                    const next = baseModel.blocks.find((block) => block.id === open.dialog.blockId);
+                    open.dialog.refreshBackground(next === undefined ? [] : backgroundInstancesForBlock(next));
+                }
+                syncBackgroundPolling();
             };
 
             // Content-only frames must not re-issue a running block-detail request.
@@ -10389,7 +10715,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
                 currentSection = section;
                 currentThreadId = threadForSection(section);
-                model = next;
+                baseModel = next.available ? next : undefined;
+                model = next.available ? enrichBackgroundModel(next) : undefined;
 
                 if (!next.available) {
                     // A pre-T9 record, or a frame that says nothing about THIS section: destroy
@@ -10409,6 +10736,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                     delete host.dataset.turnId;
                     delete host.dataset.sectionId;
                     delete host.dataset.segments;
+                    refreshBackground();
 
                     return wasDriven;
                 }
@@ -10426,7 +10754,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // the same element twice per frame for no visible difference.
                 if (tail.parentElement === null) host.append(tail);
 
-                bar.setModel(next);
+                bar.setModel(model ?? next);
                 images.sync(section, currentThreadId);
                 host.hidden = false;
                 host.dataset.turnId = turnId;
@@ -10439,6 +10767,11 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // reconnect land on the same single block with no second code path.
                 paintTail(driven() ? contextTailOf(section) : undefined);
                 refresh();
+                // A surface sync is also a turn-update signal: refresh even a
+                // previously loaded cache, while sharing the in-flight read with
+                // every sibling surface in this pass.
+                void refreshBackgroundInventory(false, true);
+                syncBackgroundPolling();
 
                 return wasDriven !== driven();
             };
@@ -10450,6 +10783,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 detail?.dialog.close();
                 detail = undefined;
                 delete host.dataset.open;
+                syncBackgroundPolling();
             };
 
             const destroy = (): void => {
@@ -10474,6 +10808,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 delete host.dataset.sectionId;
                 delete host.dataset.segments;
                 model = undefined;
+                baseModel = undefined;
+                backgroundSurfaces.delete(surface);
+                syncBackgroundPolling();
 
                 // Out of the tile's list too: a rebuilt projection mints fresh surfaces, and a
                 // dead one left behind would be asked to close a dialog it no longer owns.
@@ -10492,6 +10829,17 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                 // changes only the flow's newest text node must still move the block.
                 placeTail,
                 refresh,
+                refreshBackground,
+                backgroundVisible: () => {
+                    if (!host.isConnected) return false;
+                    // The modal remains visible even if its strip was collapsed
+                    // while the reader opened it, so dialog visibility wins.
+                    if (detail?.dialog.isOpen() === true && detail.dialog.hasBackgroundInstances()) return true;
+                    if (host.hidden) return false;
+
+                    const current = model;
+                    return current?.blocks.some((block) => (current.backgroundByBlock?.[block.id]?.length ?? 0) > 0) ?? false;
+                },
                 refreshImages,
                 syncImages: (section, threadId) => {
                     // Content-only step frames can arrive without a context sync.
@@ -10500,11 +10848,13 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
                     currentSection = section;
                     currentThreadId = threadId;
                     images.sync(section, threadId);
+                    refreshBackground();
                 },
                 closeDetail,
                 destroy
             };
             contextBarSurfaces.push(surface);
+            backgroundSurfaces.add(surface);
 
             return surface;
         };
@@ -14268,6 +14618,15 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // Stop every timer the board owns without discarding its DOM. Used by the
     // view teardown and on `pagehide`; a reload re-reads server state anyway.
     const destroy = (): void => {
+        backgroundDestroyed = true;
+        backgroundInventoryTicket += 1;
+        backgroundInventoryRequest = undefined;
+        backgroundInventory = [];
+        backgroundInventoryByOwner.clear();
+        backgroundInventoryLoadedSession = undefined;
+        stopBackgroundPolling();
+        backgroundSurfaces.clear();
+
         for (const turn of turns) turn.destroy();
         for (const surface of screenshotImageSurfaces) surface.invalidate();
         screenshotImageSurfaces.clear();
@@ -14281,6 +14640,16 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // arrived. Re-binding the same id is a no-op, so every snapshot is safe.
     const bindSession = (sessionId: string | undefined): void => {
         if (boundSession === sessionId) return;
+
+        // Invalidate the old session's inventory immediately. A response already
+        // in flight carries an older ticket and cannot repaint the new session.
+        backgroundInventoryTicket += 1;
+        backgroundInventoryRequest = undefined;
+        backgroundInventory = [];
+        backgroundKilled.clear();
+        backgroundInventoryByOwner.clear();
+        backgroundInventoryLoadedSession = undefined;
+        stopBackgroundPolling();
 
         // A real session switch: the next reconciled content belongs to a different
         // conversation, so its newest surface may be opened once (see `reconcile`).
@@ -14354,6 +14723,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         }
 
         boundSession = sessionId;
+        refreshBackgroundSurfaces();
+        if (sessionId !== undefined) void refreshBackgroundInventory(true);
 
         // T3: the binding changed, so the shell needs the report again (the callback names
         // the session these ids belong to, and `followedIds` was just reset above).

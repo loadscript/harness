@@ -712,10 +712,20 @@ body.is-resizing-rail {
     grid-column: 2;
 }
 
-/* A hint is a full-width third line, never a third column. */
+/* A hint is a full-width third line, never a third column. Required-policy and
+   failure hints use this same visible line so the reason does not depend on a
+   disabled button's hover tooltip or the topbar's hidden status detail. */
 .harness-delete-hint {
     grid-column: 1 / -1;
     margin: 0;
+}
+
+.harness-row[data-required='true'] .harness-delete-hint {
+    color: var(--warn);
+}
+
+.harness-delete-hint[role='alert'] {
+    color: var(--danger);
 }
 
 /* Compact delete control, stated as destructive at rest (red glyph, faint red frame)
@@ -3183,6 +3193,10 @@ body.is-resizing-rail {
 
 .activity-ring {
     position: absolute;
+    /* Absolute insets pin both axes, so size containment cannot collapse the
+       outer box or let the oversized rotor affect host layout. The container
+       dimensions give the rotor a diagonal-covering square at any aspect ratio. */
+    container-type: size;
     inset: 0;
     display: none;
     overflow: hidden;
@@ -3200,12 +3214,18 @@ body.is-resizing-rail {
 }
 
 .activity-ring-rotor {
-    /* A centred 2x box is the smallest uniform overscan whose rotation covers
-       any host aspect ratio: its projection on either axis is always at least
-       the host's corresponding 1x side. The outer mask clips this back to the
-       1px border, and no idle/persistent `will-change` layer is requested. */
+    /* The square side is 150% of the larger container axis. Since this exceeds
+       sqrt(2) * max(W, H), the square's incircle contains the host rectangle at
+       every rotation, including very wide collapsed tiles and short agent cards.
+       `translate` centers independently of the animated `transform`, so rotation
+       cannot move the square away from the fixed outer mask. No persistent
+       `will-change` layer is requested. */
     position: absolute;
-    inset: -50%;
+    top: 50%;
+    left: 50%;
+    inline-size: max(150cqw, 150cqh);
+    aspect-ratio: 1;
+    translate: -50% -50%;
     background: conic-gradient(
         from 0deg,
         transparent 0deg,
@@ -3225,7 +3245,9 @@ body.is-resizing-rail {
 
 /* The agent deck ring sits one pixel outside the border, exactly where the old
    `::before` sat. Compact tile/thread rings stay inside their own borders. */
-.agent-tile[data-activity='active'] > .activity-ring {
+.agent-tile[data-activity='active'] > .activity-ring,
+.agent-tile[data-activity='quiet'] > .activity-ring,
+.agent-tile[data-activity='silent'] > .activity-ring {
     inset: -1px;
     display: block;
 }
@@ -8186,14 +8208,18 @@ svg.action-glyph {
 /* Forced colors: a conic-gradient/mask ring can disappear entirely, so the busy
    state falls back to a system-colour outline. */
 @media (forced-colors: active) {
-    .agent-tile[data-activity='active'] {
+    .agent-tile[data-activity='active'],
+    .agent-tile[data-activity='quiet'],
+    .agent-tile[data-activity='silent'] {
         outline: 2px solid CanvasText;
         outline-offset: 1px;
     }
 
-    /* Match the visibility selectors below, not merely the low-specificity base:
-       forced colors must retire the real mount even when its host is active. */
+    /* Match every visible agent state, not merely the low-specificity base:
+       forced colors must retire the real mount even when its host is quiet. */
     .agent-tile[data-activity='active'] > .activity-ring,
+    .agent-tile[data-activity='quiet'] > .activity-ring,
+    .agent-tile[data-activity='silent'] > .activity-ring,
     :is(.tile, .thread-tile):not(.is-expanded)[data-state='waiting'] > .activity-ring,
     :is(.tile, .thread-tile):not(.is-expanded)[data-state='streaming'] > .activity-ring {
         display: none;
@@ -8920,6 +8946,31 @@ svg.action-glyph {
     white-space: nowrap;
 }
 
+/* A running browser/canvas is visible without changing the segment's hit box.
+   The button remains the only control; the badge is a pointer-transparent pill
+   and its count is repeated in the button's accessible label and tooltip. */
+.context-bar-segment[data-background-count] {
+    position: relative;
+}
+
+.context-bar-background-badge {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    z-index: 1;
+    min-width: 10px;
+    padding: 0 2px;
+    border-radius: 999px;
+    background: #f8fafc;
+    color: #0b0d12;
+    font-family: var(--mono);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 10px;
+    text-align: center;
+    pointer-events: none;
+}
+
 /* The lane cue (C2): ONE absolutely positioned overlay per bar, in BOTH renderers, aligned to
    the top-left of the TRACK AREA (`.context-bar`'s padding box, which is where the canvas and
    the row stack both start). A chip's inline `top`/`height` are that row's band in CSS pixels,
@@ -9489,6 +9540,94 @@ svg.action-glyph {
        SAME flipped state twice. */
     opacity: 0.45;
     cursor: progress;
+}
+
+/* Background instances are a separate, independently refreshable section of
+   the segment dialog. The recorded-text panes keep their own fingerprint and
+   request lifecycle; this section only lists and kills registry entries. */
+.block-detail-background {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-deep);
+}
+
+.block-detail-background-heading {
+    margin: 0;
+    color: var(--text);
+    font-size: 12px;
+}
+
+.block-detail-background-count {
+    padding: 1px 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10px;
+}
+
+.block-detail-background-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.background-instance {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 8px;
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.background-instance-summary,
+.background-instance-started,
+.background-instance-owner {
+    grid-column: 1 / -1;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.background-instance-heading {
+    grid-column: 1;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.background-instance-kind {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10px;
+    text-transform: uppercase;
+}
+
+.background-instance-id {
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 11px;
+}
+
+.background-instance-summary,
+.background-instance-started,
+.background-instance-owner {
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.background-instance-kill {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
 }
 
 .block-detail-panes {

@@ -108,6 +108,8 @@ import type {
     HarnessInstructionSummaryEntry,
     AgentSummaryPage,
     AttachmentResponse,
+    BackgroundInstanceKind,
+    BackgroundInstanceListResponse,
     CancelSessionRequest,
     CancelSessionResult,
     CancelThreadResult,
@@ -118,6 +120,7 @@ import type {
     CreateSessionThreadRequest,
     CreateSessionToolRequest,
     DeleteAgentResult,
+    DeleteBackgroundInstanceResult,
     DeleteHarnessResult,
     DeleteSessionAgentResult,
     DeleteSessionResult,
@@ -983,8 +986,8 @@ export const updateHarness = (name: string, input: UpdateHarnessRequest): Promis
         body: JSON.stringify(input)
     }).then((body) => body.harness);
 
-// `DELETE /harnesses/{name}` — removal receipt. A built-in's name is tombstoned so
-// a restart does not re-ship it (`tombstoned` / `restored_by_restart` state that).
+// `DELETE /harnesses/{name}` — removal receipt. A built-in's or native-manifest descriptor's name is
+// tombstoned so a restart does not re-seed it (`tombstoned` / `restored_by_restart` state that).
 // An unknown name is a 404, which for a delete IS the desired end state, so it is
 // accepted at the transport and reported as `undefined` rather than thrown.
 // An ACCEPTED 404 is not a receipt: its body is the contract's `ErrorBody`
@@ -1383,6 +1386,30 @@ export const listQueue = (id: string, query: PageQuery = {}): Promise<Page<Queue
 // reconnected client answers the right conversation.
 export const listPendingActions = (id: string): Promise<PendingActionListResponse> =>
     request<PendingActionListResponse>(HARNESS_ROUTES.sessionsBySessionIdActions(encodeURIComponent(id)));
+
+// Browser + canvas registries are session-scoped and deliberately not paged: each
+// registry is bounded by the server's instance cap. The read bypasses the session
+// tool busy gate, so the transcript can show instances while a call is still running.
+export const listSessionBackgroundInstances = (id: string): Promise<BackgroundInstanceListResponse> =>
+    request<BackgroundInstanceListResponse>(
+        HARNESS_ROUTES.sessionsBySessionIdBackgroundInstances(encodeURIComponent(id))
+    );
+
+// Kill exactly one registry entry. The route does not cancel the owning thread or
+// tool call; the caller refreshes the inventory after the receipt arrives.
+export const killSessionBackgroundInstance = (
+    id: string,
+    kind: BackgroundInstanceKind,
+    instanceId: string
+): Promise<DeleteBackgroundInstanceResult> =>
+    request<DeleteBackgroundInstanceResult>(
+        HARNESS_ROUTES.sessionsBySessionIdBackgroundInstancesByKindByInstanceId(
+            encodeURIComponent(id),
+            encodeURIComponent(kind),
+            encodeURIComponent(instanceId)
+        ),
+        { method: 'DELETE' }
+    );
 
 // `GET /sessions/{id}/records` — the record store's BOOTSTRAP (T6/R2-R4). No paging
 // parameters: the read is already bounded by the engine's own caps (200 entries per
@@ -2088,6 +2115,8 @@ export type HarnessCardView = {
     // default keeps its exact previous shape. Session scope freezes this value at creation.
     defaultModel?: string;
     builtin: boolean;
+    // Deployment-required policy; `builtin` remains only a provenance flag.
+    required: boolean;
     definitionRevision: number;
     agentModels?: Record<string, string>;
     agentInstructions?: Record<string, string>;
@@ -2144,6 +2173,8 @@ export const descriptorOf = (card: HarnessCard | HarnessDefinition): HarnessCard
         ? { defaultModel: card.default_model.trim() }
         : {}),
     builtin: card.builtin,
+    // Older hosts may not emit the new policy field; absence means an ordinary deletable card.
+    required: card.required === true,
     definitionRevision: card.definition_revision,
     ...('agent_models' in card && card.agent_models !== undefined ? { agentModels: { ...card.agent_models } } : {}),
     ...('agent_instructions' in card && card.agent_instructions !== undefined

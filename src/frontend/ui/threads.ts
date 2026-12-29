@@ -673,17 +673,31 @@ export type SubmitTarget = {
     queued?: boolean;
 };
 
+// The compact turn rows available to the composer. This is deliberately structural:
+// both the raw `SessionTurn` and display-wire `TurnSummary` shapes satisfy it, and the
+// roster is not required when a live lane still owns the turn.
+export type SubmitTargetTurn = {
+    threadId?: string;
+    status: string;
+    activeAgents?: readonly string[];
+};
+
 // Decide where the next submit goes.
 //
 // The FOCUS is authoritative on its own: a focused thread id missing from a
-// (legacy or partial) roster is still continued, because the id came from a turn
-// record this session actually produced. Only a deleted thread loses focus, and
-// that happens in the board/turn reconcile (its tile disappears => no expanded
-// turn => no focus), never here.
+// (legacy or partial) roster still targets the same conversation because the id
+// came from a turn record this session actually produced. Its turn records decide
+// continue vs steer. Only a deleted thread loses focus, and that happens in the
+// board/turn reconcile (its tile disappears => no expanded turn => no focus),
+// never here.
 //
 // `references` is the count of `#` bindings in the draft (see ui/references.ts);
 // it changes only the UNFOCUSED case, where it turns a standalone thread into a
 // connected one.
+//
+// `turns` supplies the active-lane half of the server's running predicate. A
+// roster row that is paused/idle therefore still steers while one of its turns is
+// running or reports active agents; a queued-only or settled row does not.
 //
 // `attachments` and `unfinishedReferences` refine the FOCUSED-running case only.
 // Both mirror what the server will do with a running target: attachments are never
@@ -691,9 +705,14 @@ export type SubmitTarget = {
 // be expanded into steering text, so either one turns the submit into a queued
 // continuation. The id (and therefore the body) is unchanged either way; only the
 // label becomes honest.
+
 export const resolveSubmitTarget = (options: {
     focus?: string;
     threads?: readonly SessionThreadEntry[];
+    // Latest turn records for the focused conversation. The server's running
+    // predicate is `lane.active_turn.is_some() || roster.status == running`;
+    // these rows are the browser's closest equivalent to the lane predicate.
+    turns?: readonly SubmitTargetTurn[];
     references?: number;
     // Number of READY attachments in the draft (still-encoding files do not count:
     // they cannot be submitted).
@@ -707,9 +726,15 @@ export const resolveSubmitTarget = (options: {
 
     if (focus !== undefined) {
         const entry = (options.threads ?? []).find((candidate) => candidate.id === focus);
-        // An unknown status (no roster entry yet) is treated as continue: a running
-        // target steers server-side anyway, so the POST body is identical either way.
-        const running = entry?.status === 'running';
+        // A paused roster row can still have a live lane. Treat either a running
+        // row or reported active work as steering, while queued-only/idle rows
+        // continue so the label follows the server's next-submit decision.
+        const activeTurn = (options.turns ?? []).some(
+            (turn) =>
+                turn.threadId === focus &&
+                (turn.status === 'running' || (turn.activeAgents?.length ?? 0) > 0)
+        );
+        const running = entry?.status === 'running' || activeTurn;
 
         // A running target that cannot be steered is still addressed to the same
         // thread — the server queues a continuation turn there — so `mode` and

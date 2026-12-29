@@ -390,8 +390,8 @@ describe('TypeScript parity against Rust DTOs', () => {
             rustPackage: fullGraphManifest._fixture.rustPackage,
             routes: fullGraphManifest.routes.length,
             operations: operations.length,
-            route55: fullGraphManifest.routes[54].id,
-            operation77: operations[76].operation,
+            route57: fullGraphManifest.routes[56].id,
+            operation79: operations[78].operation,
             qualityReduced: fullGraphRust.structs.get('ToolMediaDescriptor')?.fields.find((field) => field.wireName === 'qualityReduced')?.optional,
             toolResultPending: pending('ToolResult'),
             donePending: pending('Done'),
@@ -401,10 +401,10 @@ describe('TypeScript parity against Rust DTOs', () => {
             version: '1.0.2',
             manifestPath: 'Temp/A55/final-rust-manifest.json',
             rustPackage: 'packages/typecrate/harness',
-            routes: 55,
-            operations: 77,
-            route55: 'stream',
-            operation77: 'StreamRoute',
+            routes: 57,
+            operations: 79,
+            route57: 'stream',
+            operation79: 'StreamRoute',
             qualityReduced: true,
             toolResultPending: true,
             donePending: true,
@@ -412,15 +412,32 @@ describe('TypeScript parity against Rust DTOs', () => {
     });
 
     it('accepts every public DTO, including newtype and untagged unions, from the committed fixture', () => {
-        // These five Rust implementation types are deliberately not wire DTO exports.
-        const internalTypes = new Set(['ToolDecl', 'ToolCall', 'TurnOutcome', 'ProviderConfig', 'AgentRole']);
+        // Native callback/run types and the four knowledge routes are not public Loadscript DTOs.
+        // The knowledge routes are excluded from this fixture by the canonical public-route filter.
+        const internalTypes = new Set([
+            'ToolDecl',
+            'ToolCall',
+            'TurnOutcome',
+            'ProviderConfig',
+            'AgentRole',
+            'RunCorrelation',
+            'RemoteRunContext',
+            'KnowledgeCallContext',
+            'KnowledgeCallRequest',
+            'KnowledgeLifecycleRequest',
+            'KnowledgeControlStatus',
+            'KnowledgeCallResponse',
+            'KnowledgeSnapshotResponse',
+            'KnowledgeFlushResponse',
+            'KnowledgeDisposeResponse',
+        ]);
         const dtoNames = [
             ...fullGraphRust.structs.keys(),
             ...fullGraphRust.enums.keys(),
         ].filter((name) => !internalTypes.has(name));
         const toolCallResult = fullGraphRust.enums.get('ToolCallResult');
 
-        expect(dtoNames).toHaveLength(216);
+        expect(dtoNames).toHaveLength(221);
         expect({
             untagged: toolCallResult?.untagged,
             payloads: toolCallResult?.variants.map((variant) => variant.payload),
@@ -451,8 +468,8 @@ describe('TypeScript parity against Rust DTOs', () => {
 
     it('rejects a negative fixture when only the operation mapping flips', () => {
         expect({
-            positive: fullGraphManifest.routes[40].operations[0],
-            negative: negativeMappingManifest.routes[40].operations[0],
+            positive: fullGraphManifest.routes[42].operations[0],
+            negative: negativeMappingManifest.routes[42].operations[0],
         }).toEqual({
             positive: {
                 method: 'POST',
@@ -646,10 +663,10 @@ describe('wire adapters and upgrade vocabulary', () => {
     });
 
     it('pins regenerate, sample, session-plugin and display-read operations', () => {
-        expect(Object.keys(HARNESS_PATH_TEMPLATES)).toHaveLength(55);
-        expect(HARNESS_OPERATIONS).toHaveLength(77);
+        expect(Object.keys(HARNESS_PATH_TEMPLATES)).toHaveLength(57);
+        expect(HARNESS_OPERATIONS).toHaveLength(79);
         expect(HARNESS_PATH_TEMPLATES.stream).toBe('/v1/harness/stream');
-        expect(HARNESS_OPERATIONS[76]).toEqual({
+        expect(HARNESS_OPERATIONS[78]).toEqual({
             route: 'stream',
             method: 'GET',
             operation: 'StreamRoute',

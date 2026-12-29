@@ -55,7 +55,7 @@ type ThreadFixture = {
     id: string;
     agent: string;
     origin: 'host';
-    status: 'idle' | 'running' | 'stopped';
+    status: 'idle' | 'running' | 'paused' | 'stopped';
     sequence: number;
     label?: string;
 };
@@ -561,6 +561,176 @@ it('steers a running focused thread and keeps exactly one conversation row', asy
     expect(document.querySelector<HTMLElement>('.tile')?.dataset.turnId).toBe('turn-1');
     expect(document.querySelector<HTMLElement>('.tile')?.dataset.threadId).toBe('thread-1');
     expect(document.querySelector<HTMLElement>('.tile')?.dataset.state).toBe('streaming');
+});
+
+it('steers a paused roster row while its turn is still active', async () => {
+    const stub = await stubServer(
+        snapshot({
+            status: 'running',
+            turns: [turn({ id: 'turn-1', index: 0, status: 'running', threadId: 'thread-1' })],
+            threads: [
+                { id: 'thread-1', agent: 'instruct', origin: 'host', status: 'paused', sequence: 1, label: 'Writing' }
+            ]
+        })
+    );
+    await mount();
+    await openThread('turn-1');
+
+    // The roster is paused, but the active lane/turn still makes the next submit
+    // a steer rather than a continuation.
+    expect(byClass('.composer-target', 'p').textContent).toBe('Steering Writing (m1)');
+
+    const input = byClass('.composer-input', 'div');
+    input.textContent = 'keep going';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    byClass('.composer', 'form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    await flush();
+    await flush();
+
+    expect(stub.tasks).toEqual([{ input: 'keep going', thread_id: 'thread-1' }]);
+});
+
+it('repaints Continuing/Steering when a roster-only status patch arrives', async () => {
+    const stub = await stubServer(
+        snapshot({
+            turns: [turn({ id: 'turn-1', index: 0, status: 'done', threadId: 'thread-1' })],
+            threads: [
+                { id: 'thread-1', agent: 'instruct', origin: 'host', status: 'idle', sequence: 1, label: 'Writing' }
+            ]
+        })
+    );
+    await mount();
+    await openThread('turn-1');
+    expect(byClass('.composer-target', 'p').textContent).toBe('Continuing Writing (m1)');
+
+    const row = (status: 'idle' | 'running') => ({
+        id: 'thread-1',
+        agent: 'instruct',
+        origin: 'host',
+        status,
+        sequence: 1,
+        label: 'Writing',
+        transcript_state: 'ok',
+        message_count: 1,
+        has_transcript: true
+    });
+
+    // This is a roster-only frame: no snapshot or turn re-read drives the paint.
+    stub.stream?.push({ kind: 'thread.upsert', thread: row('running') });
+    await flush();
+    expect(byClass('.composer-target', 'p').textContent).toBe('Steering Writing (m1)');
+
+    stub.stream?.push({ kind: 'thread.upsert', thread: row('idle') });
+    await flush();
+    expect(byClass('.composer-target', 'p').textContent).toBe('Continuing Writing (m1)');
+});
+
+it('ignores a stale turn-scope row after a newer done upsert', async () => {
+    const initialTurn = turn({
+        id: 'turn-1',
+        index: 0,
+        status: 'running',
+        threadId: 'thread-1',
+        updatedAt: T + 10
+    });
+    const initial = snapshot({
+        status: 'running',
+        turns: [initialTurn],
+        threads: [
+            { id: 'thread-1', agent: 'instruct', origin: 'host', status: 'paused', sequence: 1, label: 'Writing' }
+        ]
+    });
+    const stub = await stubServer(initial);
+    await mount();
+    await openThread('turn-1');
+    const target = () => byClass('.composer-target', 'p').textContent;
+    expect(target()).toBe('Steering Writing (m1)');
+
+    const { summaryOfTurn, wireRowOf } = await import('./view-test-support');
+    const done = turn({
+        id: 'turn-1',
+        index: 0,
+        status: 'done',
+        threadId: 'thread-1',
+        updatedAt: T + 20
+    });
+    stub.stream?.push({ kind: 'turn.upsert', turn: wireRowOf(summaryOfTurn(initial, done)) });
+    await flush();
+    expect(target()).toBe('Continuing Writing (m1)');
+
+    // The same older running row arrives on the focused turn's display channel.
+    // The document rejects it; the composer record cache must reject it too.
+    stub.stream?.push({
+        kind: 'display.ops',
+        turn_id: 'turn-1',
+        ops: [{ op: 'turn', turnId: 'turn-1', turn: wireRowOf(summaryOfTurn(initial, initialTurn)) }]
+    });
+    await flush();
+
+    // Repaint only from the roster to expose any stale cache write immediately.
+    stub.stream?.push({
+        kind: 'thread.upsert',
+        thread_id: 'thread-1',
+        at: T + 30,
+        thread: {
+            id: 'thread-1',
+            agent: 'instruct',
+            origin: 'host',
+            status: 'paused',
+            sequence: 1,
+            label: 'Writing',
+            transcript_state: 'ok',
+            message_count: 0,
+            has_transcript: false
+        }
+    });
+    await flush();
+    expect(target()).toBe('Continuing Writing (m1)');
+
+    // Reverse ordering: a newer running row wins over an older done row.
+    const newerRunning = turn({
+        id: 'turn-1',
+        index: 0,
+        status: 'running',
+        threadId: 'thread-1',
+        updatedAt: T + 40
+    });
+    stub.stream?.push({ kind: 'turn.upsert', turn: wireRowOf(summaryOfTurn(initial, newerRunning)) });
+    await flush();
+    expect(target()).toBe('Steering Writing (m1)');
+
+    stub.stream?.push({
+        kind: 'display.ops',
+        turn_id: 'turn-1',
+        ops: [{ op: 'turn', turnId: 'turn-1', turn: wireRowOf(summaryOfTurn(initial, done)) }]
+    });
+    await flush();
+    expect(target()).toBe('Steering Writing (m1)');
+
+    // Equal stamps still apply, including a legitimate done/error transition.
+    const equalError = turn({
+        id: 'turn-1',
+        index: 0,
+        status: 'error',
+        threadId: 'thread-1',
+        updatedAt: T + 40
+    });
+    stub.stream?.push({
+        kind: 'display.ops',
+        turn_id: 'turn-1',
+        ops: [{ op: 'turn', turnId: 'turn-1', turn: wireRowOf(summaryOfTurn(initial, equalError)) }]
+    });
+    await flush();
+    expect(target()).toBe('Continuing Writing (m1)');
+
+    // A still older running row cannot resurrect Steering after that transition.
+    stub.stream?.push({
+        kind: 'display.ops',
+        turn_id: 'turn-1',
+        ops: [{ op: 'turn', turnId: 'turn-1', turn: wireRowOf(summaryOfTurn(initial, initialTurn)) }]
+    });
+    await flush();
+    expect(target()).toBe('Continuing Writing (m1)');
 });
 
 it('labels a running focus with an unfinished reference as queued, keeping the same threadId', async () => {

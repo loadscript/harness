@@ -876,12 +876,12 @@ it('keeps a choice made while a send is in flight, and runs the NEXT message as 
     // message 1 into view. This fixture never describes that conversation in its roster (on the
     // real wire the id and its agent arrive on the stream's `turn.upsert`, not on the receipt),
     // and a focused conversation the roster cannot describe outranks a pending choice:
-    // `resolveSubmitTarget` keeps continuing it, and `defaultAgentOf` refuses to invent an agent
-    // for it — the F3 rule, pinned by its own case below. So the line honestly promises THAT
-    // continuation for as long as the tile is open, and the tap becomes the destination when
-    // the reader addresses it: collapsing the tile is the reader's own deliberate unfocus
+    // `resolveSubmitTarget` keeps steering its active turn, and `defaultAgentOf` refuses to
+    // invent an agent for it — the F3 rule, pinned by its own case below. So the line honestly
+    // promises THAT steering for as long as the tile is open, and the tap becomes the destination
+    // when the reader addresses it: collapsing the tile is the reader's own deliberate unfocus
     // (ui/turns.ts `collapse`), the same release D5 performs when a cycle and a focus conflict.
-    expect(targetText()).toBe('Continuing thread');
+    expect(targetText()).toBe('Steering thread');
 
     byClass('.tile[data-turn-id="turn-new-1"] .tile-select', 'button').click();
     await flush();

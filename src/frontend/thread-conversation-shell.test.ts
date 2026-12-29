@@ -522,6 +522,7 @@ it('keeps a focused CHILD follow-up inside that child card', async () => {
         exchanges.map((row) => [row.dataset.threadExchange, row.querySelector('.tile-prompt')?.textContent])
     ).toEqual([['thread-child', 'child follow-up']]);
     expect(exchanges[0].querySelector('.agent-text')?.textContent).toBe('child answer\n');
-    // Focus stays on the child conversation it continued.
-    expect(byClass('.composer-target', 'p').textContent).toBe('Continuing HL1 (m1)');
+    // Focus stays on the child conversation it continued; its follow-up turn is
+    // still running, so the next submit steers that active lane.
+    expect(byClass('.composer-target', 'p').textContent).toBe('Steering HL1 (m1)');
 });

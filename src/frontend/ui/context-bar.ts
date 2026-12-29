@@ -84,6 +84,7 @@
 //   - ./ui/turns.ts          — the tile that mounts one bar per turn
 //   - ../styles.css          — `.context-bar*` rules (colors, gaps, the sr-only list)
 
+import type { BackgroundInstance } from '../../shared/harness-api';
 import type { ContextBlock } from '../../shared/turn-display';
 import {
     CONTEXT_BAR_FALLBACK_WIDTH,
@@ -94,6 +95,8 @@ import {
     CONTEXT_BAR_MIN_SEGMENT_HEIGHT_PX,
     CONTEXT_BAR_OPTION_LIMIT,
     CONTEXT_BAR_TONE_STYLES,
+    contextBarBackgroundInstanceTextOf,
+    contextBarBackgroundInstancesOf,
     contextBarLaneLabelOf,
     contextBarLaneTagOf,
     contextBarSegmentAlphaOf,
@@ -128,6 +131,12 @@ export const CONTEXT_BAR_ON_SEGMENT_TEXT = '#0b0d12';
 // A flex row this crowded prints no in-segment labels either — one text node per segment
 // is real layout cost at hundreds, and the bar is being read as a picture at that point.
 export const CONTEXT_BAR_DOM_LABEL_LIMIT = 12;
+
+// Canvas mode has no child elements to carry a badge, so it paints the same
+// compact count marker with these two colours. DOM mode uses the stylesheet's
+// pill instead; both markers are supplementary to the textual aria/title.
+export const CONTEXT_BAR_BACKGROUND_BADGE = '#f8fafc';
+export const CONTEXT_BAR_BACKGROUND_BADGE_TEXT = '#0b0d12';
 
 // THE THINKING NOTE (trimmer uplift F8, acceptance criterion H5 — "UI truth")
 // --------------------------------------------------------------------------
@@ -177,25 +186,43 @@ export const CONTEXT_BAR_THINKING_NOTE = 'replay decided by the thinking policy'
  * policy note stays the honest wording for a thinking segment whose inclusion the bar cannot
  * see per-FRAME, and the bar's own F8/H5 pins below stay byte-identical.
  */
-export const contextBarSegmentTitleOf = (block: ContextBlock): string => {
+const withBackgroundInstances = (base: string, instances: readonly BackgroundInstance[]): string => {
+    const background = contextBarBackgroundInstanceTextOf(instances);
+
+    return background.length === 0 ? base : `${base} · ${background}`;
+};
+
+export const contextBarSegmentTitleOf = (
+    block: ContextBlock,
+    instances: readonly BackgroundInstance[] = []
+): string => {
     // `(A && !B) || B` is `A || B`: the two guards below are the ORIGINAL condition
     // (`inPrompt === true` or a published `included: false`) stated through the shared
     // predicate, with the `contextBlockIsExcluded` term kept explicit because a switched-off
     // thinking window is the answer the policy note was waiting for and never gets re-worded.
-    if (block.kind !== 'reasoning' || !contextBlockIsWithheld(block) || contextBlockIsExcluded(block))
-        return contextSegmentTitleOf(block);
+    const base =
+        block.kind !== 'reasoning' || !contextBlockIsWithheld(block) || contextBlockIsExcluded(block)
+            ? contextSegmentTitleOf(block)
+            : `${contextSegmentTitleOf({ ...block, inPrompt: true })} · ${CONTEXT_BAR_THINKING_NOTE}`;
 
-    return `${contextSegmentTitleOf({ ...block, inPrompt: true })} · ${CONTEXT_BAR_THINKING_NOTE}`;
+    return withBackgroundInstances(base, instances);
 };
 
 /** Position + the bar's title: the label one segment carries in DOM mode and in the live region. */
-export const contextBarSegmentLabelOf = (block: ContextBlock, index: number, total: number): string => {
-    if (block.kind !== 'reasoning' || !contextBlockIsWithheld(block) || contextBlockIsExcluded(block))
-        return contextSegmentLabelOf(block, index, total);
+export const contextBarSegmentLabelOf = (
+    block: ContextBlock,
+    index: number,
+    total: number,
+    instances: readonly BackgroundInstance[] = []
+): string => {
+    const base =
+        block.kind !== 'reasoning' || !contextBlockIsWithheld(block) || contextBlockIsExcluded(block)
+            ? contextSegmentLabelOf(block, index, total)
+            : // Same substitution, applied one level up: `contextSegmentLabelOf` owns the "N of M" prefix,
+              // so re-using it keeps the position wording in the model instead of copying it here.
+              `${contextSegmentLabelOf({ ...block, inPrompt: true }, index, total)} · ${CONTEXT_BAR_THINKING_NOTE}`;
 
-    // Same substitution, applied one level up: `contextSegmentLabelOf` owns the "N of M" prefix,
-    // so re-using it keeps the position wording in the model instead of copying it here.
-    return `${contextSegmentLabelOf({ ...block, inPrompt: true }, index, total)} · ${CONTEXT_BAR_THINKING_NOTE}`;
+    return withBackgroundInstances(base, instances);
 };
 
 /**
@@ -392,6 +419,10 @@ export const mountContextBar = (options: ContextBarOptions = {}): ContextBar => 
 
     let activate = options.onActivate;
     let model: ContextBarModel | undefined;
+    // Inventory is enriched by the turn board before `setModel`; painting only
+    // reads this map and never performs a request of its own.
+    const backgroundFor = (block: ContextBlock): readonly BackgroundInstance[] =>
+        model === undefined ? [] : contextBarBackgroundInstancesOf(model, block);
     let layout: ContextBarLayout = layoutContextBar([], options.width ?? CONTEXT_BAR_FALLBACK_WIDTH);
     // An explicit `setWidth` (or a width a resize pass measured). The constructor's
     // `options.width` is only a HINT below that, so a host that lays out later is never
@@ -589,6 +620,27 @@ export const mountContextBar = (options: ContextBarOptions = {}): ContextBar => 
                 context.globalAlpha = 1;
             }
 
+            // A small count marker makes a running browser/canvas visible even
+            // when the segment is too narrow for its name. It is painted after
+            // the name so a short bar cannot hide the background cue.
+            const background = backgroundFor(segment.block);
+            if (background.length > 0) {
+                const count = String(background.length);
+                const badgeWidth = Math.max(10, count.length * 6 + 4);
+                const badgeHeight = 10;
+                const badgeX = Math.max(segment.x, segment.x + segment.width - badgeWidth - 2);
+                const badgeY = top + 1;
+
+                context.globalAlpha = 1;
+                context.fillStyle = CONTEXT_BAR_BACKGROUND_BADGE;
+                context.fillRect(badgeX, badgeY, badgeWidth, badgeHeight);
+                context.fillStyle = CONTEXT_BAR_BACKGROUND_BADGE_TEXT;
+                context.font = 'bold 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+                context.textBaseline = 'top';
+                context.fillText(count, badgeX + 2, badgeY + 1);
+                context.globalAlpha = 1;
+            }
+
             // Focus and hover share one highlight, so the keyboard and the pointer cannot
             // disagree about which segment is "the current one". The ring hugs the PAINTED
             // bar, which is the thing the reader is looking at.
@@ -684,6 +736,10 @@ export const mountContextBar = (options: ContextBarOptions = {}): ContextBar => 
         element.dataset.laneTags = contextBarShowsLaneTagsOf(layout.lanes) ? 'true' : 'false';
         element.dataset.rowOffsets = layout.rows.map((row) => String(row.offsetY)).join(',');
         element.dataset.empty = model !== undefined && model.available && model.blocks.length === 0 ? 'true' : 'false';
+        const backgroundCount =
+            model?.blocks.reduce((total, block) => total + backgroundFor(block).length, 0) ?? 0;
+        if (backgroundCount > 0) element.dataset.backgroundInstances = String(backgroundCount);
+        else delete element.dataset.backgroundInstances;
         caption.textContent = stats;
 
         // The lane tags (C2), rebuilt with every repaint and in BOTH modes: one chip per row,
@@ -713,7 +769,12 @@ export const mountContextBar = (options: ContextBarOptions = {}): ContextBar => 
                     const option = document.createElement('span');
                     option.className = 'context-bar-option';
                     option.dataset.index = String(segment.index);
-                    option.textContent = contextBarSegmentLabelOf(segment.block, segment.index, model.blocks.length);
+                    option.textContent = contextBarSegmentLabelOf(
+                        segment.block,
+                        segment.index,
+                        model.blocks.length,
+                        backgroundFor(segment.block)
+                    );
                     nodes.push(option);
                 }
             }
@@ -755,9 +816,11 @@ export const mountContextBar = (options: ContextBarOptions = {}): ContextBar => 
 
         const total = model?.blocks.length ?? 0;
         const block = focused >= 0 && focused < total ? model?.blocks[focused] : undefined;
+        const background = block === undefined ? [] : backgroundFor(block);
 
-        live.textContent = block === undefined ? '' : contextBarSegmentLabelOf(block, focused, total);
-        element.title = block === undefined ? '' : contextBarSegmentTitleOf(block);
+        live.textContent =
+            block === undefined ? '' : contextBarSegmentLabelOf(block, focused, total, background);
+        element.title = block === undefined ? '' : contextBarSegmentTitleOf(block, background);
 
         paint();
     };
@@ -853,8 +916,16 @@ export const mountContextBar = (options: ContextBarOptions = {}): ContextBar => 
                 button.dataset.durationKnown = segment.durationKnown ? 'true' : 'false';
                 button.dataset.heightPx = String(segment.heightPx);
                 button.dataset.heightShare = String(Math.round(segment.heightShare * 10_000) / 10_000);
-                button.setAttribute('aria-label', contextBarSegmentLabelOf(segment.block, segment.index, blocks.length));
-                button.title = contextBarSegmentTitleOf(segment.block);
+                const background = backgroundFor(segment.block);
+                if (background.length > 0) {
+                    button.dataset.backgroundCount = String(background.length);
+                    button.dataset.backgroundInstanceIds = background.map((instance) => instance.id).join(',');
+                }
+                button.setAttribute(
+                    'aria-label',
+                    contextBarSegmentLabelOf(segment.block, segment.index, blocks.length, background)
+                );
+                button.title = contextBarSegmentTitleOf(segment.block, background);
                 // The flex weight carries the layout's WIDTH share and the inline style carries
                 // its HEIGHT, so both modes are sized by one arithmetic (R28).
                 button.style.flexGrow = String(Math.max(1, Math.round(segment.share * 10_000)));
@@ -879,6 +950,17 @@ export const mountContextBar = (options: ContextBarOptions = {}): ContextBar => 
                     label.className = 'context-bar-segment-name';
                     label.textContent = segment.block.name;
                     button.append(label);
+                }
+
+                // The badge is decoration; the button's aria-label already spells
+                // out the count and every instance id for assistive technology.
+                if (background.length > 0) {
+                    const badge = document.createElement('span');
+                    badge.className = 'context-bar-background-badge';
+                    badge.dataset.backgroundCount = String(background.length);
+                    badge.setAttribute('aria-hidden', 'true');
+                    badge.textContent = String(background.length);
+                    button.append(badge);
                 }
 
                 buttons.push(button);

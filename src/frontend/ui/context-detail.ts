@@ -67,6 +67,10 @@
 //   - ./dialog.ts / ./dialog.css       — the modal shell
 //   - ./tools.ts                       — `createCodeBlock`, the line-numbered payload viewer
 
+import type {
+    BackgroundInstance,
+    DeleteBackgroundInstanceResult
+} from '../../shared/harness-api';
 import type { ContextBlock, StepDisplayState, TurnBlockDetail } from '../../shared/turn-display';
 import type { HarnessAttachment } from '../../types';
 // T7: the segment dialog is the ONE surface where a reader switches a segment in or out of
@@ -117,6 +121,11 @@ export type BlockInclusionWriteInput = {
 
 export type BlockInclusionWriter = (input: BlockInclusionWriteInput) => Promise<boolean>;
 
+/** Manual kill of one browser/canvas registry entry, without cancelling its call. */
+export type BackgroundInstanceKill = (
+    instance: BackgroundInstance
+) => Promise<DeleteBackgroundInstanceResult>;
+
 // The transport this module falls back to when the tile injects none. `ui/tools.ts` calls
 // `../api` directly for the same reason (a dialog opened outside the shell still works), and
 // a board with NO session id cannot address a session-scoped route at all, so that case is
@@ -144,8 +153,16 @@ export type BlockDetailOptions = {
      * a segment nobody can switch never grows a button that does nothing.
      */
     write?: BlockInclusionWriter;
+    /** The session inventory already matched to THIS segment by the turn board. */
+    backgroundInstances?: readonly BackgroundInstance[];
+    /** Delete one instance; the board refreshes its shared inventory after success. */
+    killBackgroundInstance?: BackgroundInstanceKill;
+    /** Called after a successful kill so the board can remove the badge immediately. */
+    onBackgroundInstanceKilled?: (instance: BackgroundInstance) => void;
     /** Explicit focus return on close; omitted => whatever opened it. */
     returnFocus?: HTMLElement | null;
+    /** Surface lifecycle notice used to stop dialog-driven polling. */
+    onClose?: () => void;
 };
 
 export type BlockDetailDialog = {
@@ -162,6 +179,10 @@ export type BlockDetailDialog = {
     refresh: (block: ContextBlock) => void;
     /** Re-resolve only the image half when a fresh transcript lands. */
     refreshImage: () => void;
+    /** Replace only the background-instance section; recorded-text fingerprint is untouched. */
+    refreshBackground: (instances: readonly BackgroundInstance[]) => void;
+    /** True while this open dialog still has a visible instance section. */
+    hasBackgroundInstances: () => boolean;
     /** Invalidate an in-flight image answer without starting another request. */
     invalidateImage: () => void;
     status: () => BlockDetailStatus;
@@ -662,6 +683,29 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
     const panes = document.createElement('div');
     panes.className = 'block-detail-panes';
 
+    // The background section is inserted before the recorded panes only while
+    // it owns instances. With no inventory the original meta + panes DOM is
+    // byte-for-byte unchanged.
+    const backgroundSection = document.createElement('section');
+    backgroundSection.className = 'block-detail-background';
+    backgroundSection.setAttribute('aria-label', 'Background instances');
+
+    const backgroundHeading = document.createElement('h3');
+    backgroundHeading.className = 'block-detail-background-heading';
+    backgroundHeading.textContent = 'Background instances';
+
+    const backgroundCount = document.createElement('span');
+    backgroundCount.className = 'block-detail-background-count';
+
+    const backgroundList = document.createElement('div');
+    backgroundList.className = 'block-detail-background-list';
+
+    const backgroundNote = document.createElement('p');
+    backgroundNote.className = 'block-detail-note';
+    backgroundNote.dataset.detail = 'error';
+    backgroundNote.dataset.note = 'background';
+
+    backgroundSection.append(backgroundHeading, backgroundCount, backgroundList, backgroundNote);
     body.append(meta, panes);
 
     // The toggle's failure surface: the SAME note vocabulary a failed payload uses
@@ -704,6 +748,29 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
     // SAME flipped value and the second would land as a no-op against the first's receipt.
     let busy = false;
     let inclusionError = '';
+    // Inventory updates are independent of the recorded-text fingerprint. Keep
+    // a separate list and pending set so a poll cannot invalidate the text route.
+    let backgroundInstances = [...(options.backgroundInstances ?? [])];
+    const pendingBackground = new Set<string>();
+    let backgroundError = '';
+    const { killBackgroundInstance, onBackgroundInstanceKilled } = options;
+
+    const backgroundKeyOf = (instance: BackgroundInstance): string => `${instance.kind}\u0000${instance.id}`;
+    const backgroundSignature = (instance: BackgroundInstance): string =>
+        JSON.stringify([
+            instance.kind,
+            instance.id,
+            instance.threadId ?? null,
+            instance.callId ?? null,
+            instance.runScope ?? null,
+            instance.startedAt,
+            instance.url ?? null,
+            instance.title ?? null,
+            instance.width ?? null,
+            instance.height ?? null,
+            instance.revision ?? null,
+            instance.ops ?? null
+        ]);
 
     const paintMeta = (): void => {
         meta.replaceChildren(...blockDetailFactsOf(block, payload).map(createFact));
@@ -818,6 +885,155 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
         return node;
     };
 
+    const backgroundSummaryOf = (instance: BackgroundInstance): string => {
+        if (instance.kind === 'browser') {
+            return [instance.title, instance.url].filter((value): value is string => typeof value === 'string' && value.length > 0).join(' · ');
+        }
+
+        const dimensions =
+            instance.width !== undefined && instance.height !== undefined
+                ? ` · ${instance.width}×${instance.height}`
+                : '';
+        const revision = instance.revision !== undefined ? ` · revision ${instance.revision}` : '';
+        const ops = instance.ops !== undefined ? ` · ${instance.ops} ops` : '';
+
+        return `canvas${dimensions}${revision}${ops}`;
+    };
+
+    const backgroundOwnerTextOf = (instance: BackgroundInstance): string => {
+        const owner: string[] = [];
+        if (instance.threadId !== undefined) owner.push(`thread ${instance.threadId}`);
+        if (instance.callId !== undefined) owner.push(`call ${instance.callId}`);
+        if (instance.runScope !== undefined) owner.push(`run ${instance.runScope}`);
+
+        return owner.join(' · ');
+    };
+
+    const killBackground = async (instance: BackgroundInstance): Promise<void> => {
+        const key = backgroundKeyOf(instance);
+        if (pendingBackground.has(key)) return;
+        if (killBackgroundInstance === undefined) {
+            backgroundError = `manual kill is not wired for ${instance.id}`;
+            paintBackground();
+            return;
+        }
+
+        pendingBackground.add(key);
+        backgroundError = '';
+        // Keep the clicked button itself disabled as well as the replacement
+        // row painted below; callers often hold that button across the await.
+        const clickedButtons = Array.from(
+            backgroundList.querySelectorAll<HTMLButtonElement>('.background-instance-kill')
+        ).filter((button) => button.dataset.kind === instance.kind && button.dataset.instanceId === instance.id);
+        for (const button of clickedButtons) {
+            button.disabled = true;
+            button.textContent = 'Killing…';
+        }
+        paintBackground();
+
+        try {
+            await killBackgroundInstance(instance);
+        } catch (error) {
+            if (!destroyed) {
+                const message = error instanceof Error ? error.message : String(error);
+                backgroundError = `could not kill ${instance.id}: ${message}`;
+            }
+            return;
+        } finally {
+            pendingBackground.delete(key);
+            for (const button of clickedButtons) {
+                button.disabled = killBackgroundInstance === undefined;
+                button.textContent = 'Kill';
+            }
+            if (!destroyed) paintBackground();
+        }
+
+        // The server has killed exactly this entry. Remove it locally as well as
+        // asking the board to repaint every other segment sharing the session.
+        backgroundInstances = backgroundInstances.filter((candidate) => backgroundKeyOf(candidate) !== key);
+        backgroundError = '';
+        onBackgroundInstanceKilled?.(instance);
+        if (!destroyed) paintBackground();
+    };
+
+    const createBackgroundRow = (instance: BackgroundInstance): HTMLElement => {
+        const row = document.createElement('article');
+        row.className = 'background-instance';
+        row.dataset.kind = instance.kind;
+        row.dataset.instanceId = instance.id;
+
+        const heading = document.createElement('div');
+        heading.className = 'background-instance-heading';
+
+        const kind = document.createElement('span');
+        kind.className = 'background-instance-kind';
+        kind.textContent = instance.kind;
+
+        const id = document.createElement('code');
+        id.className = 'background-instance-id';
+        id.textContent = instance.id;
+        heading.append(kind, id);
+
+        const summary = document.createElement('p');
+        summary.className = 'background-instance-summary';
+        summary.textContent = backgroundSummaryOf(instance) || (instance.kind === 'browser' ? 'browser' : 'canvas');
+
+        const started = document.createElement('p');
+        started.className = 'background-instance-started';
+        const startedText = Number.isFinite(instance.startedAt) ? formatRecordedTime(instance.startedAt) : 'unknown';
+        started.textContent = `started ${startedText}`;
+        if (Number.isFinite(instance.startedAt)) {
+            const time = document.createElement('time');
+            time.dateTime = new Date(instance.startedAt).toISOString();
+            time.textContent = startedText;
+            started.replaceChildren(document.createTextNode('started '), time);
+        }
+
+        const owner = document.createElement('p');
+        owner.className = 'background-instance-owner';
+        owner.textContent = backgroundOwnerTextOf(instance);
+        owner.hidden = owner.textContent.length === 0;
+
+        const kill = document.createElement('button');
+        kill.type = 'button';
+        kill.className = 'button small background-instance-kill';
+        kill.dataset.kind = instance.kind;
+        kill.dataset.instanceId = instance.id;
+        kill.setAttribute('aria-label', `Kill ${instance.kind} ${instance.id}`);
+        const pending = pendingBackground.has(backgroundKeyOf(instance));
+        kill.disabled = pending || killBackgroundInstance === undefined;
+        kill.textContent = pending ? 'Killing…' : 'Kill';
+        kill.title = killBackgroundInstance === undefined ? 'manual kill is not wired for this board' : `Kill ${instance.id}`;
+        kill.addEventListener('click', () => void killBackground(instance));
+
+        row.append(heading, summary, started, owner, kill);
+
+        return row;
+    };
+
+    /** Paint only the inventory section; never touch payload, cache or image state. */
+    function paintBackground(): void {
+        const count = backgroundInstances.length;
+        if (count > 0) body.dataset.backgroundCount = String(count);
+        else delete body.dataset.backgroundCount;
+        backgroundCount.textContent = count > 0 ? String(count) : '';
+
+        if (count === 0) {
+            backgroundSection.remove();
+            return;
+        }
+
+        if (backgroundSection.parentElement !== body) body.insertBefore(backgroundSection, panes);
+        backgroundList.replaceChildren(...backgroundInstances.map(createBackgroundRow));
+
+        if (backgroundError.length === 0) {
+            backgroundNote.remove();
+        } else {
+            backgroundNote.textContent = backgroundError;
+            if (backgroundNote.parentElement !== backgroundSection) backgroundSection.append(backgroundNote);
+        }
+    }
+
     const paintPanes = (): void => {
         if (payload !== undefined && (status === 'full' || status === 'cached')) {
             panes.replaceChildren(...blockDetailPanesFor(payload, { attachment: imageAttachment, status: imageStatus }));
@@ -901,6 +1117,7 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
     const paint = (): void => {
         paintMeta();
         paintPanes();
+        paintBackground();
 
         // A dialog that HAS the answer re-titles itself from the route's metadata, so the
         // heading and the segment agree even if a `context:set` renamed the tool.
@@ -969,6 +1186,7 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
             // A late answer must not resurrect a closed modal, and cannot move focus.
             destroyed = true;
             imageTicket += 1;
+            options.onClose?.();
         }
     });
 
@@ -1032,6 +1250,19 @@ export const openBlockDetail = (options: BlockDetailOptions): BlockDetailDialog 
         refreshImage: () => {
             void requestImage();
         },
+        refreshBackground: (instances) => {
+            if (destroyed) return;
+            const unchanged =
+                backgroundInstances.length === instances.length &&
+                backgroundInstances.every((instance, index) => {
+                    const next = instances[index];
+                    return next !== undefined && backgroundSignature(instance) === backgroundSignature(next);
+                });
+            if (unchanged) return;
+            backgroundInstances = [...instances];
+            paintBackground();
+        },
+        hasBackgroundInstances: () => !destroyed && handle?.isOpen === true && backgroundInstances.length > 0,
         invalidateImage: () => {
             if (destroyed) return;
             imageTicket += 1;

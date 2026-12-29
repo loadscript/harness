@@ -24,7 +24,7 @@ describe('canonical harness barrel namespaces', () => {
         expect(root.HarnessApi.HARNESS_ROUTES.sessionsBySessionId('session-1')).toBe(
             '/v1/harness/sessions/session-1',
         );
-        expect(root.HarnessApi.HARNESS_OPERATIONS).toHaveLength(77);
+        expect(root.HarnessApi.HARNESS_OPERATIONS).toHaveLength(79);
         expect(root.HarnessStream.HARNESS_WS_SCOPES).toEqual(['global', 'session', 'thread', 'turn']);
 
         expect(shared.HarnessApi.HARNESS_PATH_TEMPLATES.root).toBe('/v1/harness');

@@ -88,8 +88,9 @@
 //
 // Run/cancel is single-flight and instance-scoped: the composer's stop action is painted
 // from, and cancels, the SELECTED conversation (`stopRun` reads `current`), never "whatever
-// worked last". A run locks the TEAM edit, the harness create and the harness delete; it
-// does NOT lock harness or session switching, because leaving a working conversation is an
+// worked last". A run locks the TEAM edit and the harness create; it does NOT lock harness
+// deletion, because the cascade deletes the session and the server aborts its work. It does
+// not lock harness or session switching, because leaving a working conversation is an
 // unsubscribe, not a cancel (R4). Model edits are not a team edit: PATCH /sessions/:id
 // applies to the next request without cancelling the stream (R2).
 //
@@ -236,6 +237,7 @@ import {
     transcriptTurnIdsOf,
     // T49: the one row-merge rule (./view-state.ts:730) — the same guard the stream's row ops
     // use, so a receipt row and a `turn.upsert` frame cannot fight over one tile.
+    mergeSummary,
     upsertSummary,
     type ViewStateStore
 } from './view-state';
@@ -258,8 +260,11 @@ import {
     deleteSessionOnUnload,
     deleteSessionThread,
     getSession,
+    killSessionBackgroundInstance,
     listProviderModels,
+    listSessionBackgroundInstances,
     listSessions,
+    listHarnesses,
     loadBootstrap,
     // The UI-level harness server URL (its own storage key, separate from the provider
     // settings below): read to prefill the dialog field, written by Apply.
@@ -1154,6 +1159,11 @@ const createView = (
         ...(saveTranscript === undefined ? {} : { saveThreadTranscript: saveTranscript }),
         ...(loadDetail === undefined ? {} : { loadStepDetail: loadDetail }),
         ...(loadBlock === undefined ? {} : { loadBlockDetail: loadBlock }),
+        // The session inventory is shared by every segment surface. These two
+        // transports use the generated session routes and never cancel a run.
+        listBackgroundInstances: (sessionId) => listSessionBackgroundInstances(sessionId),
+        killBackgroundInstance: (sessionId, kind, instanceId) =>
+            killSessionBackgroundInstance(sessionId, kind, instanceId),
         loadThreadTranscript: (input) => lazy?.loadTranscript?.(input) ?? Promise.resolve(undefined),
         // The prompt copy's ONE lazy read: a compiled row carries only
         // `promptPreview`, so the verbatim task text of a loaded turn is the
@@ -5418,6 +5428,10 @@ const paintComposerTarget = (): void => {
     const references = referencesOfChips(editorChips(input));
     const routing = {
         threads: instance?.threads ?? [],
+        // The server steers from its active lane as well as the roster status.
+        // Pass the same records here and at the submit boundary so a paused row
+        // cannot paint Continuing while the request steers.
+        turns: instance === undefined ? [] : [...instance.records.values()],
         references: references.length,
         // Attachments are never steered, so their presence already turns a running
         // target into a queued continuation; the label must say so up front.
@@ -5443,14 +5457,13 @@ const paintComposerTarget = (): void => {
     // label cannot disagree, and it is dropped entirely when the browser cannot name it.
     composerTarget.textContent = submitTargetLabel(painted, plan.model);
     composerTarget.dataset.mode = painted.mode;
-    // "New thread" is only worth saying when this session HAS threads to distinguish
-    // from (or when a reference just turned it into a connected thread). A legacy
-    // session therefore shows no label at all. A harness card is different: before its
-    // first session exists there is no roster, but the resolved model is still useful,
-    // so keep the label visible whenever this browser can name that model.
+    // A real session always has a useful next-submit destination, even when its
+    // server snapshot has an empty roster (the normal fresh-session case). Only a
+    // harness card with no session keeps the old model-dependent hiding rule; a
+    // connected new thread remains visible independently of the roster.
     const showTarget =
         (instance !== undefined && instance.sessionId === undefined && plan.model.length > 0) ||
-        !(painted.mode === 'new' && (instance?.threads.length ?? 0) === 0);
+        !(painted.mode === 'new' && instance?.sessionId === undefined && (instance?.threads.length ?? 0) === 0);
     composerTarget.hidden = !showTarget;
 
     // R14 (T7): the routing line is the frame's notched label. These two writes keep
@@ -6274,6 +6287,14 @@ type Instance = {
     displayRefresh?: DisplayRefreshPass;
 };
 
+// Merge one accepted row into the shell's independent composer/pending cache.
+// `mergeSummary` is the same optimistic/monotonic decision used by `upsertSummary`;
+// when a document merge exists, callers pass its accepted row, so a late
+// cross-channel upsert cannot regress a newer status here either.
+const mergeRecordSummary = (instance: Instance, summary: TurnSummary): void => {
+    instance.records.set(summary.id, mergeSummary(instance.records.get(summary.id), summary));
+};
+
 const instances = new Map<string, Instance>();
 let current: Instance | undefined;
 let selectedName: string | undefined;
@@ -6479,9 +6500,9 @@ let agentDialogSignature: string | undefined;
 
 // Single-flight submit state (R4). `running` means the selected session has work
 // the server has not finished; it drives the composer's stop state and the harness
-// create/delete locks, but NOT session switching and NOT submission, because leaving a
-// working conversation is an unsubscribe (R4) and submitting another task while one runs
-// is exactly how the queue is built. `submitting` covers only the short window between
+// create lock, but NOT session switching, harness deletion or submission, because leaving a
+// working conversation is an unsubscribe (R4), deletion aborts the cascade's sessions, and
+// submitting another task while one runs is exactly how the queue is built. `submitting` covers only the short window between
 // pressing the submit action and the POST /tasks answer, so a double submit cannot
 // create two sessions or two copies of the same task.
 let running = false;
@@ -7326,24 +7347,30 @@ const harnessCascadeSessions = new Set<string>();
 // arming another row moves the confirmation instead of creating a second pending state.
 let armedHarness: string | undefined;
 
+// Deployment policy is visible before the confirmation, not discovered only by the
+// server's final 409. Keep the sentence identical in the tooltip and the row hint.
+const REQUIRED_HARNESS_DELETE_REASON = 'Required by this deployment and cannot be deleted.';
+
+// The last harness-cascade failure belongs to its row. The topbar pill remains the live
+// status surface, while this text stays beside the row so a reload/repaint cannot hide the
+// reason or make a failed retry look like a fresh, unexplained action.
+const harnessDeletionErrors = new Map<string, string>();
+
 // A harness delete must not race a write that owns the same definitions, and must not
 // happen before the catalogue exists:
 //   - `submitting` is the POST /tasks window, which may be creating a session,
 //   - `savingAgents` is a harness/team PATCH,
-//   - `running`/`current.pending` means THIS page still carries work whose harness would
-//     vanish underneath it — the centre column need not be showing that work (the reader can
-//     switch away and the queue keeps running), but the pending figure, the composer's stop
-//     state and the observer this page holds all still belong to the team being deleted,
 //   - a session creation in flight (`creatingSessions`) would make "which harness is
 //     selected" ambiguous exactly when the delete has to reselect one,
 //   - a session DELETE in flight (`removingSessions`) would make the cascade re-send an
 //     id it cannot observe the outcome of; the cascade must own every request it waits
 //     on so "all sessions gone" is a fact, not a race.
+// `running` is deliberately NOT a lock: the selected session's DELETE aborts its active
+// run and drops its queued work (main.ts `deleteHarnessSessions`/server session removal).
 const harnessDeletionBlocked = (): boolean =>
     !booted ||
     submitting ||
     savingAgents ||
-    running ||
     creatingSessions > 0 ||
     removingHarnesses.size > 0 ||
     removingSessions.size > 0;
@@ -7464,18 +7491,38 @@ const emptyStagePane = (): HTMLElement => {
 // session the server reports for the harness must be gone first (the server's 409 guard
 // counts them), and only a completed cleanup may send the harness DELETE. The two
 // destructive kinds of request are sequential: no `Promise.all`, no bulk route.
+// A required descriptor is a preflight refusal, not a confirmation state. Check it on
+// both presses and rebuild the row so the disabled control always has a visible reason.
+const refuseRequiredHarnessDelete = (name: string): boolean => {
+    if (descriptorFor(name)?.required !== true) return false;
+
+    if (armedHarness === name) armedHarness = undefined;
+    harnessDeletionErrors.delete(name);
+    buildHarnesses();
+    setStatus('error', REQUIRED_HARNESS_DELETE_REASON);
+    return true;
+};
+
 const deleteHarnessRow = async (name: string): Promise<void> => {
-    if (harnessDeletionBlocked()) return;
+    // The first press must never arm a card the deployment has marked required.
+    if (refuseRequiredHarnessDelete(name) || harnessDeletionBlocked()) return;
 
     if (armedHarness !== name) {
+        // Starting a fresh attempt clears the old row error; the next failure replaces it.
+        harnessDeletionErrors.delete(name);
         armedHarness = name;
         buildHarnesses();
         return;
     }
 
+    // The policy may have changed while the row was armed. Re-check before consuming the
+    // confirmation, and keep every other write lock as well.
+    if (refuseRequiredHarnessDelete(name) || harnessDeletionBlocked()) return;
+
     // Second press on the armed row: consume the confirmation BEFORE the first request,
     // so a double pointer event cannot start two cascades.
     armedHarness = undefined;
+    harnessDeletionErrors.delete(name);
     removingHarnesses.add(name);
     buildHarnesses();
 
@@ -7492,12 +7539,26 @@ const deleteHarnessRow = async (name: string): Promise<void> => {
     );
 
     if (!cleanup.ok) {
+        harnessDeletionErrors.set(name, cleanup.message);
         removingHarnesses.delete(name);
         // The harness row STAYS: the server still owns it, and `applyHarnessRemoved` must
         // not run on a partial cleanup. Repainting also clears the in-flight lock and
         // leaves no stale confirmation on the control.
         buildHarnesses();
         setStatus('error', cleanup.message);
+        return;
+    }
+
+    // The directory can refresh while the asynchronous cascade is in flight. If the
+    // server now marks the card required, do not send even the final harness DELETE.
+    if (descriptorFor(name)?.required === true) {
+        harnessDeletionErrors.set(name, REQUIRED_HARNESS_DELETE_REASON);
+        // Keep the roster locked while the recovery directory read is in flight; otherwise
+        // another row could start a cascade before this row's retry state is painted.
+        await refreshSessions().catch(() => undefined);
+        removingHarnesses.delete(name);
+        buildHarnesses();
+        setStatus('error', REQUIRED_HARNESS_DELETE_REASON);
         return;
     }
 
@@ -7510,16 +7571,22 @@ const deleteHarnessRow = async (name: string): Promise<void> => {
         deleted = (await deleteHarness(name)) !== undefined;
     } catch (error) {
         // The sessions from the cleanup are already gone (that is a completed fact, not a
-        // rollback), but the harness is not. Keep the row and surface the server's sentence.
-        setStatus('error', `delete harness: ${messageOf(error)}`);
+        // rollback), but the harness is not. Keep the row and surface the server's sentence
+        // both in the pill and in a visible row hint. Re-read the directory afterwards so
+        // a session created concurrently with the failed DELETE becomes reachable.
+        const message = `delete harness: ${messageOf(error)}`;
+        harnessDeletionErrors.set(name, message);
+        // The recovery read is part of the destructive window: no second cascade may start
+        // until the concurrent session and the failed row have been repainted.
+        await refreshSessions().catch(() => undefined);
         removingHarnesses.delete(name);
-        // The row is repainted from the roster the server agreed with, so the control
-        // is armed again rather than left showing a confirmation nobody asked for.
         buildHarnesses();
+        setStatus('error', message);
         return;
     }
 
     removingHarnesses.delete(name);
+    harnessDeletionErrors.delete(name);
 
     // `deleted: false` is the accepted 404: the harness is already gone, which is the
     // desired end state (the same reasoning as a session delete).
@@ -7546,6 +7613,10 @@ const createHarnessDeleteGlyph = (): SVGSVGElement => {
 };
 
 const buildHarnesses = (): void => {
+    // A directory refresh can make an already-armed row required. Drop that stale arm so
+    // a later policy change cannot turn one old press into an unexpected second press.
+    if (armedHarness !== undefined && descriptorFor(armedHarness)?.required === true) armedHarness = undefined;
+
     harnessList.replaceChildren();
     harnessButtons.clear();
     harnessDeleteButtons.clear();
@@ -7557,6 +7628,9 @@ const buildHarnesses = (): void => {
         // siblings and only the select button carries the selection handler.
         const row = el('div', 'harness-row');
         row.dataset.harness = descriptor.name;
+        const required = descriptor.required === true;
+        if (required) row.dataset.required = 'true';
+        else delete row.dataset.required;
 
         const button = el('button', 'harness-item');
         button.type = 'button';
@@ -7590,7 +7664,8 @@ const buildHarnesses = (): void => {
         const remove = el('button', 'harness-delete');
         remove.type = 'button';
         remove.dataset.harness = descriptor.name;
-        const armed = armedHarness === descriptor.name;
+        const armed = armedHarness === descriptor.name && !required;
+        const failure = harnessDeletionErrors.get(descriptor.name);
         // Idle draws the @rightless/icons `close` glyph; ARMED swaps in the word
         // "Delete?" — a confirmation label, not an icon, so it stays text.
         if (armed) remove.textContent = 'Delete?';
@@ -7599,15 +7674,29 @@ const buildHarnesses = (): void => {
             'aria-label',
             armed ? `Confirm delete harness ${descriptor.name}` : `Delete harness ${descriptor.name}`
         );
-        // The warning lives on the control, so a reader who never arms it still knows
-        // what the second press costs. R3: the cost is the harness AND every session it
-        // owns, because the server refuses the harness DELETE until none are left.
-        remove.title = armed
-            ? `Delete ${descriptor.title} (${descriptor.name}) permanently, including every session it owns. Press again to confirm, or pick another row to cancel.`
-            : `Delete ${descriptor.title} (${descriptor.name}) permanently. Every session it owns is deleted too.`;
-        remove.setAttribute('aria-describedby', armed ? `harness-delete-hint-${descriptor.name}` : '');
-        if (!armed) remove.removeAttribute('aria-describedby');
-        remove.disabled = harnessDeletionBlocked() || removingHarnesses.has(descriptor.name);
+        // Required policy wins the tooltip: a disabled button must say why it cannot be
+        // used. Failures also remain in the tooltip, while the row hint below is visible
+        // without hover and is the accessible description of the control.
+        remove.title = required
+            ? REQUIRED_HARNESS_DELETE_REASON
+            : armed
+              ? `Delete ${descriptor.title} (${descriptor.name}) permanently, including every session it owns. Press again to confirm, or pick another row to cancel.`
+              : failure !== undefined
+                ? `Delete ${descriptor.title} (${descriptor.name}) failed: ${failure}`
+                : `Delete ${descriptor.title} (${descriptor.name}) permanently. Every session it owns is deleted too.`;
+
+        const hintId = `harness-delete-hint-${descriptor.name}`;
+        const hintParts: string[] = [];
+        if (required) hintParts.push(REQUIRED_HARNESS_DELETE_REASON);
+        if (armed) {
+            hintParts.push(
+                `Delete “${descriptor.title}” (${descriptor.name}) permanently? Every session and conversation it owns will be deleted first, and this cannot be undone from the UI.`
+            );
+        }
+        if (!armed && failure !== undefined) hintParts.push(failure);
+        if (hintParts.length > 0) remove.setAttribute('aria-describedby', hintId);
+        else remove.removeAttribute('aria-describedby');
+        remove.disabled = required || harnessDeletionBlocked() || removingHarnesses.has(descriptor.name);
 
         remove.addEventListener('click', () => void deleteHarnessRow(descriptor.name));
 
@@ -7618,15 +7707,17 @@ const buildHarnesses = (): void => {
             // what is about to happen (irreversible deletion of every session first, then
             // the harness) and it is the description the armed control points at.
             row.dataset.armed = 'true';
-            const hint = el(
-                'p',
-                'field-hint harness-delete-hint',
-                `Delete “${descriptor.title}” (${descriptor.name}) permanently? Every session and conversation it owns will be deleted first, and this cannot be undone from the UI.`
-            );
-            hint.id = `harness-delete-hint-${descriptor.name}`;
-            row.append(hint);
         } else {
             delete row.dataset.armed;
+        }
+
+        if (hintParts.length > 0) {
+            const hint = el('p', 'field-hint harness-delete-hint', hintParts.join(' '));
+            hint.id = hintId;
+            // A failure is an alert as well as visible text; the required-policy hint is
+            // already the disabled button's accessible description.
+            if (failure !== undefined && !armed) hint.setAttribute('role', 'alert');
+            row.append(hint);
         }
 
         harnessButtons.set(descriptor.name, button);
@@ -13268,6 +13359,10 @@ type HarnessSessionCleanup = { ok: true } | { ok: false; message: string };
 // prefix is what lets a failure report "N of M removed" truthfully. There is no rollback
 // and no success claim after a partial cleanup.
 const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanup> => {
+    // Preflight again at the destructive boundary: a directory refresh may have changed
+    // the descriptor after the row was armed.
+    if (descriptorFor(name)?.required === true) return { ok: false, message: REQUIRED_HARNESS_DELETE_REASON };
+
     let listed: SessionSummary[];
 
     try {
@@ -13302,6 +13397,10 @@ const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanu
         };
     }
 
+    // Enumeration is a read, but it can yield while another refresh updates the card.
+    // Refuse before the first session DELETE if the deployment policy became required.
+    if (descriptorFor(name)?.required === true) return { ok: false, message: REQUIRED_HARNESS_DELETE_REASON };
+
     // Tombstoned ids are already gone locally; a late page cannot make this flow send a
     // DELETE for one. `listAllSessions` removed duplicate ids across pages.
     const owned = listed.filter((session) => !deletedSessions.has(session.id));
@@ -13317,6 +13416,17 @@ const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanu
         let removed = 0;
 
         for (const session of owned) {
+            // A refresh can land between any two sequential DELETEs. Stop before the next
+            // one as soon as the deployment marks this harness required.
+            if (descriptorFor(name)?.required === true) {
+                return {
+                    ok: false,
+                    message:
+                        `session cleanup failed after ${removed} of ${owned.length} sessions were deleted or already absent ` +
+                        `(${REQUIRED_HARNESS_DELETE_REASON}) Harness ${name} was not deleted.`
+                };
+            }
+
             // A write that owns the app may have started after the confirmation (a submit,
             // an agent save, a session create). Stop BEFORE the next destructive request:
             // the remaining rows stay, and the harness DELETE is not sent.
@@ -13728,6 +13838,30 @@ const paintSessionActions = (): void => {
     sessionNew.disabled = submitting || !booted || archivedSelection;
 };
 
+// Refresh the deployment-policy flags on the harness cards that are already on screen.
+// The session directory and harness catalogue are separate reads; a failed catalogue
+// refresh must not discard the last truthful session list or leave an old required flag.
+const refreshHarnessDirectory = async (): Promise<void> => {
+    try {
+        const page = await listHarnesses();
+        const requiredByName = new Map<string, boolean>(page.items.map((card) => [card.name, card.required === true]));
+        let changed = false;
+
+        presetDescriptors = presetDescriptors.map((descriptor) => {
+            const required = requiredByName.get(descriptor.name);
+            if (required === undefined || descriptor.required === required) return descriptor;
+
+            changed = true;
+            return { ...descriptor, required };
+        });
+
+        if (changed) buildHarnesses();
+    } catch {
+        // The session refresh below remains useful on its own. The next directory read
+        // will retry the policy flags instead of replacing them with a guess.
+    }
+};
+
 // Re-read the directory. A failure is reported in the status pill; the list on
 // screen stays usable (it is the last answer the server gave).
 //
@@ -13742,6 +13876,11 @@ const paintSessionActions = (): void => {
 // remembered id, the observer's fallback poll); only the manual Refresh BUTTON is
 // gone, never the behaviour behind it.
 const refreshSessions = async (): Promise<void> => {
+    // Refresh required-card policy alongside the session directory. Both reads are
+    // independent: a catalogue failure is retried next time and cannot hide a session
+    // refresh failure (or vice versa).
+    const harnessRefresh = refreshHarnessDirectory();
+
     try {
         // T5 R1: the directory is the COMPACT index — one row per conversation and no
         // display trees at all (`SessionViewSummary`), which is the payload the raw
@@ -13755,6 +13894,8 @@ const refreshSessions = async (): Promise<void> => {
     } catch (error) {
         setStatus('error', `session list: ${messageOf(error)}`);
     }
+
+    await harnessRefresh;
 };
 
 // Does this snapshot still hold work? A running session status, an explicit
@@ -14453,15 +14594,16 @@ const refreshReceiptRow = (instance: Instance, sessionId: string, turnId: string
             // Stale guard: the reader left this conversation while the read ran.
             if (row === undefined || view === undefined || instance.sessionId !== sessionId) return;
 
-            // The record cache first, so Stop/pending and the delete baseline read the same
-            // revision the tile is about to show.
-            instance.records.set(row.id, row);
-            refreshPending(instance);
-
             // Monotonic merge into the ONE document the board and every ops frame share; a
             // stamped row always replaces the optimistic receipt row (./view-state.ts).
             upsertSummary(view, row);
+
+            // Publish the row that actually won the document merge to the independent
+            // record cache. A stale read cannot overwrite a newer streamed status.
+            const accepted = summariesOf(view).find((candidate) => candidate.id === row.id);
+            if (accepted !== undefined) mergeRecordSummary(instance, accepted);
             instance.store.setView(view);
+            refreshPending(instance);
 
             // Repaint that tile only, through the same board entry an ops frame uses: the row
             // is the tile's authority, and a whole-document re-apply would erase what the
@@ -15260,6 +15402,15 @@ const applyThreadRowPatch = (
     // looking at followable for the first time. The board's report does not change (its
     // set is the same ids), so the re-sync has to be asked for here.
     syncThreadFollow(instance, instance.view.followedThreads());
+
+    // A roster-only frame has no whole-document paint. Repaint the selected
+    // composer from the new roster/records so Continuing/Steering/Queued and the
+    // busy controls change with the frame; background instances must not repaint
+    // the composer they do not own.
+    if (current === instance) {
+        paintComposerTarget();
+        setBusy(instance.pending);
+    }
 };
 
 // R2/R4: moves the trees this instance already painted onto a rows-only document before
@@ -15467,17 +15618,10 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // back to a state the observer has already moved past.
     const records = new Map<string, TurnSummary>();
     for (const turn of incomingTurns) {
-        const known = instance.records.get(turn.id);
-        const knownAt = known === undefined ? undefined : known.updatedAt;
-        records.set(
-            turn.id,
-            known !== undefined &&
-                typeof knownAt === 'number' &&
-                typeof turn.updatedAt === 'number' &&
-                knownAt > turn.updatedAt
-                ? known
-                : turn
-        );
+        // Use the document's merge predicate here too: besides rejecting older
+        // rows, this lets a stamped server row replace a local optimistic receipt
+        // even when the receipt's local clock is ahead of the server clock.
+        records.set(turn.id, mergeSummary(instance.records.get(turn.id), turn));
     }
     instance.records = records;
 
@@ -16173,9 +16317,6 @@ const applyReceiptRow = (instance: Instance, record: TurnRowView, receipt: TaskR
     // The queue figure is the row's position; a steer does not open a new slot.
     const live = receipt.status === 'queued' || receipt.status === 'running';
 
-    instance.records.set(record.id, record);
-    refreshPending(instance);
-
     const compiled = instance.compiled;
 
     if (compiled !== undefined && compiled.id === receipt.session_id) {
@@ -16192,6 +16333,11 @@ const applyReceiptRow = (instance: Instance, record: TurnRowView, receipt: TaskR
         if (typeof receipt.queue_position === 'number') compiled.queueDepth = receipt.queue_position;
 
         upsertSummary(compiled, record);
+        // Cache the row that survived the document's optimistic/monotonic merge,
+        // not a late receipt that the document correctly rejected.
+        const accepted = summariesOf(compiled).find((candidate) => candidate.id === record.id);
+        mergeRecordSummary(instance, accepted ?? record);
+        refreshPending(instance);
         // The store and the document are ONE object (./view-state.ts), so the board and any
         // ops frame now read the row this receipt accepted.
         instance.store.setView(compiled);
@@ -16224,6 +16370,11 @@ const applyReceiptRow = (instance: Instance, record: TurnRowView, receipt: TaskR
         if (receipt.steered === true || ackFoldsIntoAHeldTurn || ackThreadUnknown) {
             refreshReceiptRow(instance, receipt.session_id, record.id);
         }
+    } else {
+        // Without a matching compiled document there is no row-order authority to
+        // consult; retain the receipt while applying the cache's own monotonic guard.
+        mergeRecordSummary(instance, record);
+        refreshPending(instance);
     }
 
     // The directory row for this conversation moves with it: the pill's tally and the
@@ -16334,7 +16485,13 @@ const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type:
     //    changes none of that, so this stays cheap.
     const summaryOp = (item.ops ?? []).find((op) => op.op === 'turn');
     if (summaryOp !== undefined && summaryOp.op === 'turn') {
-        if (!turnTombstoned(instance, summaryOp.summary)) instance.records.set(summaryOp.summary.id, summaryOp.summary);
+        if (!turnTombstoned(instance, summaryOp.summary)) {
+            // `store.applyItem` already applied `upsertSummary`'s optimistic and
+            // monotonic guards. Mirror the row that actually won into the separate
+            // cache; never write the incoming payload unconditionally.
+            const accepted = summariesOf(view).find((row) => row.id === summaryOp.summary.id);
+            if (accepted !== undefined) mergeRecordSummary(instance, accepted);
+        }
 
         refreshPending(instance);
     }
@@ -17300,7 +17457,10 @@ const paintControls = (): void => {
     // re-checks, so this is only the visible state.
     const harnessDeletionsBlocked = harnessDeletionBlocked();
     for (const [name, button] of harnessDeleteButtons) {
-        button.disabled = harnessDeletionsBlocked || removingHarnesses.has(name);
+        // Required policy is a row-level refusal, not a transient busy lock. Keep it
+        // disabled during every subsequent busy-state repaint.
+        button.disabled =
+            harnessDeletionsBlocked || removingHarnesses.has(name) || descriptorFor(name)?.required === true;
     }
     // T4: a row's ENABLEMENT is painted by ONE painter (`paintToolRowEnablement`), and this
     // pass is what keeps it honest while its own write is in flight (and while the transport comes
@@ -17625,6 +17785,9 @@ const run = async (): Promise<void> => {
     const target = resolveSubmitTarget({
         focus: instance.view.focusedThread(),
         threads: instance.threads,
+        // Use the same active-turn evidence as paintComposerTarget: a paused
+        // roster row with a live lane must resolve to steer at submit time too.
+        turns: [...instance.records.values()],
         references: references.length,
         // `validated` is the exact set leaving the browser, so the qualifier cannot
         // disagree with what the server receives.

@@ -106,6 +106,7 @@
 //   - ./view-state.ts                   — the `context:*`/`tail:*` op reducer feeding the tree
 //   - ./view-api.ts `getBlockDetail`    — the one lazy route a click costs
 
+import type { BackgroundInstance } from '../shared/harness-api';
 import type {
     ContextBlock,
     ContextBlockKind,
@@ -276,6 +277,13 @@ export type ContextBarModel = {
     available: boolean;
     /** Segments in display order: section order, then recorded order inside a section. */
     blocks: ContextBlock[];
+    /**
+     * Session inventory already joined to a segment by the turn board. This is
+     * presentation data, not part of the server model: the property is absent when
+     * there are no matches, preserving the original model shape for every other
+     * consumer. The context bar only reads it; it never fetches while painting.
+     */
+    backgroundByBlock?: Readonly<Record<string, readonly BackgroundInstance[]>>;
     /** Sum of every segment's exact `chars` (a character total, not a token total). */
     totalChars: number;
     /**
@@ -309,6 +317,25 @@ const emptyTally = (): ContextBarTally => ({
     assistant: 0,
     tool: 0
 });
+
+/** The already-joined instances for one segment; an absent map means no badge. */
+export const contextBarBackgroundInstancesOf = (
+    model: ContextBarModel,
+    block: ContextBlock
+): readonly BackgroundInstance[] => model.backgroundByBlock?.[block.id] ?? [];
+
+/**
+ * The shared tooltip/accessibility suffix. Keeping count and ids in one pure
+ * helper makes DOM mode and canvas mode announce exactly the same inventory.
+ */
+export const contextBarBackgroundInstanceTextOf = (instances: readonly BackgroundInstance[]): string => {
+    if (instances.length === 0) return '';
+
+    const count = instances.length;
+    const ids = instances.map((instance) => instance.id).join(', ');
+
+    return `${count} background instance${count === 1 ? '' : 's'} running: ${ids}`;
+};
 
 /**
  * Exact character count of one block, defensively read.

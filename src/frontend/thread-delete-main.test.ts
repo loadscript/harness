@@ -357,6 +357,45 @@ it('opens the JSON transcript and deletes a thread through the existing endpoint
     expect(document.querySelector('.composer-target')?.textContent).toBe('New thread (m1)');
 });
 
+it('deletes an orphan turn-derived thread after a reload with no roster row', async () => {
+    const before = active();
+    before.threads = [];
+    before.turns = [turn({ threadLabel: 'IN1' })];
+    const after = emptyAfterDelete();
+    localStorage.setItem(SESSION_KEY, 's1');
+
+    const calls = stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap(before));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions/s1' && method === undefined) return json({ session: before });
+        if (url === '/api/sessions/s1/threads/thread-a' && method === 'DELETE') {
+            return json({ deleted: true, session: after });
+        }
+        return undefined;
+    });
+
+    await import('./main');
+    await flush();
+
+    const tile = byClass('.tile', 'article');
+    expect(tile.dataset.threadId).toBe('thread-a');
+    tile.querySelector<HTMLButtonElement>('.tile-select')?.click();
+    await flush();
+
+    const shellDelete = byClass('.tile-transcript-action .thread-delete', 'button');
+    expect(shellDelete.hidden).toBe(false);
+    expect(shellDelete.disabled).toBe(false);
+    expect(shellDelete.getAttribute('aria-label')).toBe('Delete thread IN1');
+
+    shellDelete.click();
+    await flush();
+
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([
+        { url: '/api/sessions/s1/threads/thread-a', method: 'DELETE' }
+    ]);
+    expect(document.querySelector('.tile')).toBeNull();
+});
+
 it('reconciles the DELETE result even when the snapshot is stale for the watermark', async () => {
     const before = active();
     // Deliberately OLDER than the applied snapshot mark: `applySnapshot` would

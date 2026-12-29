@@ -1337,6 +1337,7 @@ export const frozenDescriptorOf = (definition: SessionDefinitionResource): Harne
                   )
               }),
         builtin: card.builtin,
+        required: card.required,
         editable: true
     };
 };
