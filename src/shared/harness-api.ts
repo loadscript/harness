@@ -737,6 +737,7 @@ import type {
     HarnessAttachment as HarnessAttachmentModel,
     HarnessAssistantMessage as HarnessAssistantMessageModel,
     HarnessMessage as HarnessMessageModel,
+    HarnessStreamTool as HarnessStreamToolModel,
 } from '../types';
 import type {
     AgentResultReference as AgentResultReferenceModel,
@@ -3047,6 +3048,30 @@ export interface SessionToolSourceResponse {
 }
 
 /**
+ * Optional native host extensions for one submitted run. Rust `RunOptions` has a serde container
+ * default, so every field may be omitted: correlation fields and `knowledge_owner` are absent when
+ * `None`, `remote_tools` defaults to an empty declaration snapshot, `allowed_tools` is unrestricted
+ * when absent, native controls default to enabled, and tool-request suppression defaults to false.
+ * `HarnessStreamToolModel` is the existing TypeScript declaration source reused by Rust `ToolDecl`.
+ */
+export interface RunOptions {
+    run?: string;
+    lease?: string;
+    story?: string;
+    phase?: string;
+    brief?: string;
+    role?: string;
+    parent_lease?: string;
+    remote_tools?: HarnessStreamToolModel[];
+    allowed_tools?: string[];
+    /** Omitted means true; false removes the native control-plane doors for this run. */
+    allow_native_controls?: boolean;
+    /** Omitted means false; true suppresses the discovery escape hatch for this run. */
+    suppress_tool_request?: boolean;
+    knowledge_owner?: string;
+}
+
+/**
  * The durable submit body. `input` is trimmed and bounded server-side; empty or whitespace input is accepted
  * only when at least one attachment is present. Attachments are referenced by the markers inside the text.
  * Every field is re-validated BEFORE a turn exists, so a malformed, oversized, or mismatched submission answers
@@ -3075,6 +3100,8 @@ export interface SubmitTaskRequest {
      * mutates.
      */
     thread_id?: string;
+    /** Native per-run correlation, declarations, scope, and control options; omitted for legacy submits. */
+    run_options?: RunOptions;
 }
 
 /**

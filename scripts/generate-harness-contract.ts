@@ -23,6 +23,7 @@ import {
     emitServiceLimits,
     emitWsBasic,
     emitWsMetadata,
+    publicManifestRoutes,
     replaceMarkedBlock,
 } from './contract-emit.ts';
 import { parseRustContract } from './rust-contract.ts';
@@ -67,11 +68,11 @@ const difference = (errors: string[], label: string, expected: unknown, actual: 
 };
 
 const expectedTemplates = (manifest: Manifest): Record<string, string> =>
-    Object.fromEntries(manifest.routes.map((route: any) => [route.id, route.template]));
+    Object.fromEntries(publicManifestRoutes(manifest).map((route) => [route.id, route.template]));
 
 const expectedOperations = (manifest: Manifest): any[] => {
     const operations: any[] = [];
-    arrayEach(manifest.routes, ({ value: route }) => {
+    arrayEach(publicManifestRoutes(manifest), ({ value: route }) => {
         arrayEach(route.operations, ({ value: operation }) => {
             operations.push({
                 route: route.id,
@@ -106,7 +107,7 @@ const checkRest = (manifest: Manifest, errors: string[]): void => {
         api.HARNESS_SERVICE_CAPABILITIES,
     );
 
-    arrayEach(manifest.routes, ({ value: route }) => {
+    arrayEach(publicManifestRoutes(manifest), ({ value: route }) => {
         const builder = api.HARNESS_ROUTES[route.id as keyof typeof api.HARNESS_ROUTES] as (
             ...values: string[]
         ) => string;

@@ -2,10 +2,10 @@
 // stale TypeScript Swagger document.
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
     emitDisplayOps,
     emitOperations,
@@ -36,6 +36,8 @@ import {
     HARNESS_WS_STREAM_PATH,
     HARNESS_WS_SUBPROTOCOL,
 } from '../src/shared/harness-api.ts';
+import type { RunOptions, SubmitTaskRequest } from '../src/shared/harness-api.ts';
+import type { HarnessStreamTool } from '../src/types/index.ts';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = resolve(SCRIPT_DIR, '..');
@@ -52,6 +54,54 @@ const negativeMappingFixturePath = resolve(SCRIPT_DIR, 'fixtures/operation-mappi
 const fullGraphManifest = JSON.parse(readFileSync(fullGraphFixturePath, 'utf8')) as Manifest;
 const negativeMappingManifest = JSON.parse(readFileSync(negativeMappingFixturePath, 'utf8')) as Manifest;
 const fullGraphRust = parseRustContract(fullGraphManifest.contract_sources.rest as string);
+
+// Rust mounts these four routes for its native knowledge engine, but they are deliberately absent
+// from the public Loadscript contract. The same route objects are used by emitter and checker tests.
+const nativeKnowledgeRoutes: Manifest['routes'] = [
+    {
+        id: 'knowledgeCall',
+        template: '/v1/harness/knowledge/call',
+        operations: [
+            {
+                method: 'POST',
+                operation: 'PostKnowledgeCall',
+                request: 'KnowledgeCallRequest',
+                response: 'KnowledgeCallResponse',
+            },
+        ],
+    },
+    {
+        id: 'knowledgeSnapshot',
+        template: '/v1/harness/knowledge/snapshot',
+        operations: [
+            { method: 'GET', operation: 'GetKnowledgeSnapshot', request: null, response: 'KnowledgeSnapshotResponse' },
+        ],
+    },
+    {
+        id: 'knowledgeFlush',
+        template: '/v1/harness/knowledge/flush',
+        operations: [
+            {
+                method: 'POST',
+                operation: 'PostKnowledgeFlush',
+                request: 'KnowledgeLifecycleRequest',
+                response: 'KnowledgeFlushResponse',
+            },
+        ],
+    },
+    {
+        id: 'knowledgeDispose',
+        template: '/v1/harness/knowledge/dispose',
+        operations: [
+            {
+                method: 'POST',
+                operation: 'PostKnowledgeDispose',
+                request: 'KnowledgeLifecycleRequest',
+                response: 'KnowledgeDisposeResponse',
+            },
+        ],
+    },
+];
 
 // Run the canonical checker against either captured fixture with all child temp files in root Temp.
 const runManifestCheck = (fixturePath: string) => {
@@ -72,6 +122,27 @@ const runManifestCheck = (fixturePath: string) => {
             env: { ...process.env, TEMP: tempRoot, TMP: tempRoot, TMPDIR: tempRoot },
         },
     );
+};
+
+// Materialize a captured manifest with the native routes inserted at the real models/sessions
+// boundary, then run the same direct contract command against that scratch fixture.
+const runNativeKnowledgeManifestCheck = () => {
+    // The added native-route fixture uses the generic repo-root Temp directory; no session-specific
+    // scratch path is part of the contract under test.
+    const tempRoot = resolve(PACKAGE_ROOT, '../../../Temp');
+    mkdirSync(tempRoot, { recursive: true });
+    const fixturePath = resolve(tempRoot, 'native-knowledge-manifest.json');
+    const modelsIndex = fullGraphManifest.routes.findIndex((route) => route.id === 'models');
+    const nativeManifest: Manifest = {
+        ...fullGraphManifest,
+        routes: [
+            ...fullGraphManifest.routes.slice(0, modelsIndex + 1),
+            ...nativeKnowledgeRoutes,
+            ...fullGraphManifest.routes.slice(modelsIndex + 1),
+        ],
+    };
+    writeFileSync(fixturePath, JSON.stringify(nativeManifest));
+    return runManifestCheck(fixturePath);
 };
 
 const manifest = {
@@ -252,6 +323,59 @@ describe('TypeScript parity against Rust DTOs', () => {
         expect(errors).toEqual([]);
     });
 
+    it('pins the native RunOptions DTO and optional submit run_options wire shape', () => {
+        const fields = (name: string) =>
+            rust.structs.get(name)?.fields.map((field) => [
+                field.wireName,
+                field.rustType,
+                field.optional,
+                field.nullable,
+            ]);
+
+        expect({
+            submit: fields('SubmitTaskRequest'),
+            options: fields('RunOptions'),
+        }).toEqual({
+            submit: [
+                ['input', 'String', false, false],
+                ['attachments', 'Vec<HarnessAttachment>', true, false],
+                ['references', 'Vec<AgentResultReference>', true, false],
+                ['thread_id', 'Option<String>', true, false],
+                ['run_options', 'Option<RunOptions>', true, false],
+            ],
+            options: [
+                ['run', 'Option<String>', true, false],
+                ['lease', 'Option<String>', true, false],
+                ['story', 'Option<String>', true, false],
+                ['phase', 'Option<String>', true, false],
+                ['brief', 'Option<String>', true, false],
+                ['role', 'Option<String>', true, false],
+                ['parent_lease', 'Option<String>', true, false],
+                ['remote_tools', 'Vec<ToolDecl>', true, false],
+                ['allowed_tools', 'Option<Vec<String>>', true, false],
+                ['allow_native_controls', 'bool', true, false],
+                ['suppress_tool_request', 'bool', true, false],
+                ['knowledge_owner', 'Option<String>', true, false],
+            ],
+        });
+        expect(compareRustDtos(manifest, PACKAGE_ROOT, [], ['SubmitTaskRequest', 'RunOptions'])).toEqual([]);
+        expectTypeOf<RunOptions>().toEqualTypeOf<{
+            run?: string;
+            lease?: string;
+            story?: string;
+            phase?: string;
+            brief?: string;
+            role?: string;
+            parent_lease?: string;
+            remote_tools?: HarnessStreamTool[];
+            allowed_tools?: string[];
+            allow_native_controls?: boolean;
+            suppress_tool_request?: boolean;
+            knowledge_owner?: string;
+        }>();
+        expectTypeOf<SubmitTaskRequest['run_options']>().toEqualTypeOf<RunOptions | undefined>();
+    });
+
     it('captures the final-Rust graph identity, terminal route, and optional event fields', () => {
         const operations = fullGraphManifest.routes.flatMap((route) => route.operations);
         const event = fullGraphRust.enums.get('HarnessEvent');
@@ -318,6 +442,13 @@ describe('TypeScript parity against Rust DTOs', () => {
         expect(result.status).toBe(0);
     }, 30000);
 
+    it('excludes the four native knowledge routes from the canonical public check', () => {
+        const result = runNativeKnowledgeManifestCheck();
+
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(0);
+    }, 30000);
+
     it('rejects a negative fixture when only the operation mapping flips', () => {
         expect({
             positive: fullGraphManifest.routes[40].operations[0],
@@ -361,6 +492,7 @@ describe('deterministic manifest emitters', () => {
                 template: '/v1/harness/sessions/{session_id}/sample/stream',
                 operations: [{ method: 'POST', operation: 'PostSessionSampleStream' }],
             },
+            ...nativeKnowledgeRoutes,
         ],
         display: { op_kinds: ['turn', 'pending:set'] },
     } as unknown as Manifest;
@@ -378,9 +510,12 @@ describe('deterministic manifest emitters', () => {
                 ) +
                 ' as const;\n',
         );
-        const routes = emitRoutes(fixture);
-        expect(routes).toContain('sessionsBySessionIdSample');
-        expect(routes).toContain('${sessionId}/sample/stream');
+        expect(emitRoutes(fixture)).toBe(
+            'export const HARNESS_ROUTES = {\n' +
+                '    "sessionsBySessionIdSample": (sessionId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/sample`,\n' +
+                '    "sessionsBySessionIdSampleStream": (sessionId: string) => `${HARNESS_API_ROOT}/sessions/${sessionId}/sample/stream`,\n' +
+                '} as const;\n',
+        );
     });
 
     it('merges Rust operation ids with DTO annotations', () => {

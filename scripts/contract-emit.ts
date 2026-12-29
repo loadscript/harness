@@ -1,8 +1,22 @@
 // Deterministic TypeScript emitters for the Rust-owned manifest blocks.
 
-import type { Manifest } from './typescript-parity.ts';
+import type { Manifest, ManifestRoute } from './typescript-parity.ts';
 
 const literal = (value: unknown): string => JSON.stringify(value, null, 4);
+
+// Typecrate's native knowledge control plane is mounted by Rust but intentionally is not part of
+// the public Loadscript route/operation contract. Keep this boundary in the emitter so generation
+// and every direct emitter call use the same public route set.
+export const NATIVE_KNOWLEDGE_ROUTE_IDS: ReadonlySet<string> = new Set([
+    'knowledgeCall',
+    'knowledgeSnapshot',
+    'knowledgeFlush',
+    'knowledgeDispose',
+]);
+
+/** Return only the public routes; native knowledge remains a separate Rust-owned surface. */
+export const publicManifestRoutes = (manifest: Manifest): ManifestRoute[] =>
+    manifest.routes.filter((route) => !NATIVE_KNOWLEDGE_ROUTE_IDS.has(route.id));
 
 // Trim only trailing spaces/tabs, preserving indentation, content, and every original line terminator.
 // The lookahead covers LF, CRLF, CR, and a final line without a terminator, so normalization is idempotent.
@@ -24,15 +38,17 @@ const routeBuilder = (id: string, root: string, template: string): string => {
 
 /** Route id -> route id is already the manifest's key; emit the public template map. */
 export const emitPathTemplates = (manifest: Manifest): string => {
-    const templates = Object.fromEntries(manifest.routes.map((route: any) => [route.id, route.template]));
+    const templates = Object.fromEntries(
+        publicManifestRoutes(manifest).map((route) => [route.id, route.template]),
+    );
     return `export const HARNESS_PATH_TEMPLATES = ${literal(templates)} as const;\n`;
 };
 
-/** Emit one URL builder per route, preserving path-parameter order. */
+/** Emit one URL builder per public route, preserving path-parameter order. */
 export const emitRoutes = (manifest: Manifest): string => {
     const root = manifest.api_root as string;
-    const builders = manifest.routes
-        .map((route: any) => routeBuilder(route.id, root, route.template))
+    const builders = publicManifestRoutes(manifest)
+        .map((route) => routeBuilder(route.id, root, route.template))
         .join('\n');
     return `export const HARNESS_ROUTES = {\n${builders}\n} as const;\n`;
 };
@@ -41,7 +57,7 @@ export const emitRoutes = (manifest: Manifest): string => {
 export const emitOperations = (manifest: Manifest, existing: readonly any[]): string => {
     const annotations = new Map(existing.map((operation) => [operation.operation, operation]));
     const rows: any[] = [];
-    for (const route of manifest.routes) {
+    for (const route of publicManifestRoutes(manifest)) {
         for (const operation of route.operations) {
             const previous = annotations.get(operation.operation) ?? {};
             // New Rust manifests carry explicit null mappings. Older self-contained fixtures may omit
