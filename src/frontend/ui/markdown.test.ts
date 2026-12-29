@@ -37,12 +37,33 @@ describe('markdownHtml', () => {
     // The XSS boundary: raw model HTML may pass through `marked`, but nothing
     // executable may survive sanitizing. Script tags, event handlers and
     // javascript: URLs are all removed; the surrounding Markdown still renders.
+    //
+    // `blockGaps` is the one thing this assertion deliberately does NOT pin.
+    // `marked` changed how it joins adjacent raw-HTML blocks between 18.0.12 and
+    // 18.4.5: the older release emitted `<script>…</script><img …>` with no
+    // separator, the newer one emits `<script>…</script>\n<img …>`. Once the
+    // script element is stripped, that separator survives as a leading and
+    // inter-block newline. It is the renderer's formatting, not part of the
+    // sanitizer's contract, and this input keeps no text whose newlines could
+    // carry meaning — so pinning it turned a security test into a `marked`
+    // version snapshot, which is what broke CI: the standalone repo commits no
+    // lockfile, so `npm install` floats `^18` to a newer patch than the
+    // workspace's yarn.lock. Stripping newlines still fails loudly on a real
+    // regression — a leaked `alert(1)`, a surviving `onerror`, or a kept
+    // `javascript:` href all change the expected string.
+    //
+    // Whitespace stays pinned exactly by every other test in this file, so the
+    // render contract is still covered.
+    const blockGaps = (html: string): string => html.replace(/\n/g, '');
+
     it('strips scripts, event handlers and javascript: links', () => {
         expect(
-            markdownHtml(
-                '<script>alert(1)</script>\n\n<img src=x onerror="alert(2)">\n\n[bad](javascript:alert(3))'
+            blockGaps(
+                markdownHtml(
+                    '<script>alert(1)</script>\n\n<img src=x onerror="alert(2)">\n\n[bad](javascript:alert(3))'
+                )
             )
-        ).toBe('<img loading="lazy" referrerpolicy="no-referrer"><p><a>bad</a></p>\n');
+        ).toBe('<img loading="lazy" referrerpolicy="no-referrer"><p><a>bad</a></p>');
     });
 
     it('keeps http(s) links but strips data: targets', () => {
