@@ -15,7 +15,7 @@ import type {
     ThreadSummary,
     TurnSummary as WireTurnSummary
 } from '../shared/harness-api';
-import { loadOlderTurns, openSession, prependTurns, submitConversationTask, rowFromReceipt } from './view-api';
+import { loadOlderTurns, openSession, prependTurns, submitConversationTask, rowFromReceipt, turnRowOf } from './view-api';
 import { pageParams } from './api';
 
 // The recorded requests, in the order the client made them.
@@ -338,6 +338,63 @@ describe('canonical display facade', () => {
         }
     });
 
+    it('filters retained deleted turns on open and older pages, and revives them from a live row', async () => {
+        const originalItems = rosterPage.items;
+        const originalInactive = session.inactive_thread_ids;
+        const originalRows = [...rows];
+        const retired: ThreadSummary = {
+            ...threads[1],
+            id: 't3',
+            sequence: 2,
+            inactive: true,
+            inactive_at: 123
+        };
+        const retained: WireTurnSummary = {
+            ...rows[2],
+            id: 'u4',
+            index: 3,
+            threadId: 't3',
+            promptPreview: 'retained deleted turn',
+            promptChars: 23
+        };
+
+        try {
+            rows.push(retained);
+            rosterPage.items = [...threads, retired];
+            session.inactive_thread_ids = ['t3'];
+
+            const view = await openSession('s1', { visibleTurns: 0 });
+            expect(view.turns.map((row) => [row.id, row.index])).toEqual([
+                ['u1', 0],
+                ['u2', 1],
+                ['u3', 2]
+            ]);
+            expect(view.threadViews?.map((row) => row.id)).toEqual(['t1', 't2']);
+            expect(view.inactiveThreads).toEqual(['t3']);
+
+            // The older route returns the retained row as well. Both the page and
+            // the merge must reject it while the roster ledger still names t3.
+            rows[1] = retained;
+            const older = await loadOlderTurns('s1', view.olderCursor, { view, visibleTurns: 0 });
+            expect(older.rows.map((row) => row.id)).toEqual(['u3']);
+            prependTurns(view, { ...older, rows: [...older.rows, turnRowOf(retained)] });
+            expect(view.turns.map((row) => row.id)).toEqual(['u1', 'u2', 'u3']);
+
+            // A live row with the same id is newer than the stale ledger. The
+            // retained turn is admitted again instead of remaining tombstoned.
+            rows.splice(0, rows.length, retained, ...originalRows);
+            rosterPage.items = [...threads, { ...retired, inactive: undefined, inactive_at: undefined }];
+            const revived = await openSession('s1', { visibleTurns: 0 });
+            expect(revived.turns.map((row) => row.id)).toEqual(['u1', 'u2', 'u3', 'u4']);
+            expect(revived.threadViews?.map((row) => row.id)).toEqual(['t1', 't2', 't3']);
+        } finally {
+            rows.splice(0, rows.length, ...originalRows);
+            rosterPage.items = originalItems;
+            if (originalInactive === undefined) delete session.inactive_thread_ids;
+            else session.inactive_thread_ids = originalInactive;
+        }
+    });
+
     it('asks for older history only when the reader asks, from the issued cursor', async () => {
         const view = await openSession('s1');
         calls = [];
@@ -409,6 +466,12 @@ describe('canonical display facade', () => {
         expect(pageParams({ limit: 0 })).toBe('?limit=1');
         expect(pageParams({ limit: 25, order: 'desc', cursor: 'c1', thread_id: 't1' })).toBe(
             '?limit=25&cursor=c1&order=desc&thread_id=t1'
+        );
+        expect(pageParams({ limit: 100, order: 'desc', include_inactive: true })).toBe(
+            '?limit=100&order=desc&include_inactive=true'
+        );
+        expect(pageParams({ include_inactive: false })).toBe(
+            `?limit=${HARNESS_PAGE_LIMIT.default}&include_inactive=false`
         );
     });
 });

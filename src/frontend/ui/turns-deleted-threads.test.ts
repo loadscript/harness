@@ -500,6 +500,103 @@ describe('F7 — a reload reads the deletion from the session header (T-W6)', ()
         expect(board.element.querySelectorAll<HTMLElement>('.thread-row').length).toBe(2);
     });
 
+    it('hides a retained ROOT conversation after hydration and every later repaint', () => {
+        const board = mount();
+        const rootTurn: TurnSummary = {
+            ...turnRow,
+            id: 'turn-root',
+            threadId: 'thread-root',
+            threadLabel: 'ROOT'
+        };
+        const rootTree: TurnDisplay = {
+            turnId: 'turn-root',
+            sections: [
+                section({
+                    id: 'turn-root:0',
+                    threadId: 'thread-root',
+                    invocationId: 'inv-root',
+                    nodes: [answer('root-answer', 'retained root answer')]
+                })
+            ]
+        };
+        const view = {
+            ...sessionViewOf(sessionResource(['thread-root'])),
+            threadViews: [],
+            turns: [rootTurn],
+            displays: { 'turn-root': rootTree }
+        } as unknown as SessionView;
+
+        // No previous roster and no delegated child row: the header ledger alone
+        // must suppress the root `.conversation`, not just a nested `.thread-row`.
+        board.hydrateView(view);
+        expect(board.element.querySelector('.conversation[data-thread-id="thread-root"]')).toBeNull();
+        expect(cardsOf(board)).toEqual([]);
+
+        board.reconcileView(view);
+        board.setThreads(sessionThreadsOf(view));
+        board.reconcileView(view);
+        expect(board.element.querySelector('.conversation[data-thread-id="thread-root"]')).toBeNull();
+        expect(cardsOf(board)).toEqual([]);
+
+        // A late streamed row for the same retained turn is still rejected by the
+        // board, even though the server's turns page keeps returning it.
+        expect(
+            board.applyViewOps(
+                'turn-root',
+                [{ op: 'turn', turnId: 'turn-root', summary: rootTurn }],
+                view
+            )
+        ).toBe(false);
+        expect(cardsOf(board)).toEqual([]);
+    });
+
+    it('suppresses the focus panel for a deleted roster-only entry', () => {
+        const board = mount();
+        board.setThreads(sessionThreadsOf(deletedView()));
+
+        expect(board.focusThread('thread-15')).toBe(false);
+        expect(board.element.querySelector('.thread-focus-panel')).toBeNull();
+        expect(board.focusedThread()).toBeUndefined();
+    });
+
+    it('revives a root conversation when a live roster row outranks the stale ledger', () => {
+        const board = mount();
+        const rootTurn: TurnSummary = {
+            ...turnRow,
+            id: 'turn-root',
+            threadId: 'thread-root',
+            threadLabel: 'ROOT'
+        };
+        const rootTree: TurnDisplay = {
+            turnId: 'turn-root',
+            sections: [
+                section({
+                    id: 'turn-root:0',
+                    threadId: 'thread-root',
+                    invocationId: 'inv-root',
+                    nodes: [answer('root-answer', 'retained root answer')]
+                })
+            ]
+        };
+        const deleted = {
+            ...sessionViewOf(sessionResource(['thread-root'])),
+            threadViews: [],
+            turns: [rootTurn],
+            displays: { 'turn-root': rootTree }
+        } as unknown as SessionView;
+        const revived = {
+            ...deleted,
+            threadViews: [rosterRow('thread-root', 'Instruct', 1, 'ROOT', 'inv-root')]
+        } as unknown as SessionView;
+
+        board.hydrateView(deleted);
+        expect(cardsOf(board)).toEqual([]);
+
+        board.setThreads(sessionThreadsOf(revived));
+        board.reconcileView(revived);
+        expect(cardsOf(board)).toEqual([['thread-root', false]]);
+    });
+
     it('brings the rows back when a resumed conversation is named live again', () => {
         const board = mount();
         const deleted = deletedView();

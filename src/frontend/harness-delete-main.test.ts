@@ -45,7 +45,6 @@ const descriptor = (name: string): HarnessDescriptor =>
         entry: 'instruct',
         ranks: { instruct: 'A' },
         builtin: true,
-        required: false,
         editable: true
     }) as HarnessDescriptor;
 
@@ -404,7 +403,6 @@ const pressedHarnesses = (): (string | undefined)[] =>
 
 const statusState = (): string | null => document.querySelector<HTMLElement>('.status')?.dataset.state ?? null;
 const statusDetail = (): string => document.querySelector('.status-detail')?.textContent ?? '';
-const requiredDeleteReason = 'Required by this deployment and cannot be deleted.';
 const harnessDeleteHint = (name: string): HTMLElement | null =>
     rowFor(name).querySelector<HTMLElement>('.harness-delete-hint');
 
@@ -578,30 +576,30 @@ it('deletes the selected harness after the second press and reselects another on
     expect(statusDetail()).toBe('deleted alpha');
 });
 
-it('refuses a required harness before arming or deleting any session', async () => {
+it('deletes a builtin card when an older descriptor carries legacy policy metadata', async () => {
+    const legacyDescriptor = { ...descriptor('alpha'), required: true } as HarnessDescriptor;
     const calls = stubServer({
-        presets: [{ ...descriptor('alpha'), required: true }, descriptor('beta')],
+        presets: [legacyDescriptor, descriptor('beta')],
         sessions: [snapshot('chat-a', 'alpha')]
     });
     await boot();
 
+    // Legacy metadata is ignored at the contract boundary: the card has the ordinary enabled
+    // delete control, no policy dataset or hint, and the normal destructive tooltip.
     const remove = deleteFor('alpha');
-    expect(remove.disabled).toBe(true);
-    expect(remove.title).toBe(requiredDeleteReason);
-    expect(remove.getAttribute('aria-describedby')).toBe('harness-delete-hint-alpha');
-    expect(harnessDeleteHint('alpha')?.textContent).toBe(requiredDeleteReason);
-    expect(rowFor('alpha').dataset.required).toBe('true');
+    expect(remove.disabled).toBe(false);
+    expect(remove.title).toBe('Delete Alpha (alpha) permanently. Every session it owns is deleted too.');
+    expect(rowFor('alpha').dataset.required).toBeUndefined();
+    expect(harnessDeleteHint('alpha')).toBeNull();
 
-    // Dispatch directly as well as using the disabled control's click: the handler is a
-    // second line of defence and must not arm or enumerate/delete anything for a required row.
-    remove.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    await flush();
-    deleteFor('alpha').click();
-    await flush();
+    await deleteHarnessRow('alpha');
 
-    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
-    expect(rowFor('alpha').dataset.armed).toBeUndefined();
-    expect(harnessDeleteHint('alpha')?.textContent).toBe(requiredDeleteReason);
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([
+        { url: '/v1/harness/sessions/chat-a', method: 'DELETE' },
+        { url: '/v1/harness/harnesses/alpha', method: 'DELETE' }
+    ]);
+    expect(document.querySelectorAll('.harness-row[data-harness="alpha"]')).toHaveLength(0);
+    expect(statusDetail()).toBe('deleted alpha');
 });
 
 it('deletes a harness while its selected session is still running', async () => {
@@ -1179,7 +1177,7 @@ it('refreshes a concurrent session after a 409 and allows a two-press retry', as
     expect(statusDetail()).toBe('deleted alpha');
 });
 
-it('refreshes required-card policy when the directory is re-read', async () => {
+it('keeps a builtin card deletable when the directory is re-read after a conflict', async () => {
     const presets = [descriptor('alpha')];
     const calls = stubServer({
         presets,
@@ -1190,10 +1188,9 @@ it('refreshes required-card policy when the directory is re-read', async () => {
 
     deleteFor('alpha').click();
     await flush();
-    // Change the server's catalogue while the confirmation is armed. The local descriptor
-    // is intentionally still deletable for this cascade; the post-conflict refresh must
-    // repaint the card as required before a retry can arm it again.
-    presets[0] = { ...presets[0], required: true };
+    // An older catalogue answer may still carry the retired metadata. It must not disable the
+    // row or replace the ownership error with a deployment-policy message.
+    presets[0] = { ...presets[0], required: true } as HarnessDescriptor;
     deleteFor('alpha').click();
     await flush();
     await flush();
@@ -1202,14 +1199,14 @@ it('refreshes required-card policy when the directory is re-read', async () => {
         { url: '/v1/harness/sessions/chat-a', method: 'DELETE' },
         { url: '/v1/harness/harnesses/alpha', method: 'DELETE' }
     ]);
-    expect(rowFor('alpha').dataset.required).toBe('true');
-    expect(deleteFor('alpha').disabled).toBe(true);
-    expect(deleteFor('alpha').title).toBe(requiredDeleteReason);
+    expect(rowFor('alpha').dataset.required).toBeUndefined();
+    expect(deleteFor('alpha').disabled).toBe(false);
 
     const conflictMessage =
         'delete harness: Harness "alpha" still owns 1 session. Delete it first; a harness can only be deleted after all of its sessions are deleted.';
     expect(statusDetail()).toBe(conflictMessage);
-    expect(harnessDeleteHint('alpha')?.textContent).toBe(`${requiredDeleteReason} ${conflictMessage}`);
+    expect(deleteFor('alpha').title).toBe(`Delete Alpha (alpha) failed: ${conflictMessage}`);
+    expect(harnessDeleteHint('alpha')?.textContent).toBe(conflictMessage);
 });
 
 // ---------------------------------------------------------------------------

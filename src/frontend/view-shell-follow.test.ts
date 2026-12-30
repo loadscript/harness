@@ -202,6 +202,20 @@ const rowRunning: TurnSummary = {
     blocks: []
 };
 
+// R7 retained turn on the soft-deleted `t3` conversation. The raw DESC page puts it before `u1`;
+// `getRawSession` restores export order before the identified turn reads.
+const rowRetained: TurnSummary = {
+    ...rowRunning,
+    id: 'u3',
+    index: 2,
+    promptPreview: 'retained',
+    promptChars: 9,
+    status: 'done',
+    state: 'done',
+    threadId: 't3',
+    updatedAt: 3
+};
+
 // The roster row a `thread.upsert` frame carries: one conversation, `stopped`, with the
 // transcript SIGNAL the collapsed card renders (no messages — the compact contract).
 const rosterRow: ThreadSummary = {
@@ -257,18 +271,18 @@ const routeOf = (path: string): Response => {
     // T3b: the routes the LOSSLESS export read walks (`getRawSession` asks for the wide
     // pages, then one identified transcript per conversation), pinned here because the
     // export's whole claim is which of them a given call spends.
-    if (path === '/v1/harness/sessions/s1/turns?limit=100&order=desc') {
+    if (path === '/v1/harness/sessions/s1/turns?limit=100&order=desc&include_inactive=true') {
         const page: TurnSummaryPage = {
             limit: 100,
             next_cursor: null,
             observed_at: 2000,
             revision: 1,
-            items: [rowRunning]
+            items: rawTurnRows ?? [rowRunning]
         };
 
         return jsonOf(page);
     }
-    if (path === '/v1/harness/sessions/s1/threads?limit=100') {
+    if (path === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
         const page: ThreadSummaryPage = {
             limit: 100,
             next_cursor: null,
@@ -291,6 +305,23 @@ const routeOf = (path: string): Response => {
             observed_at: 2000,
             revision: 1,
             turn_id: 'u1',
+            total_events: 0,
+            partial: false,
+            items: []
+        });
+    }
+    if (path === '/v1/harness/sessions/s1/turns/u3') {
+        return jsonOf({
+            turn: { ...rowRetained, prompt: 'retained', thread_id: 't3', started_at: 1, updated_at: 3 }
+        });
+    }
+    if (path === '/v1/harness/sessions/s1/turns/u3/events?limit=100') {
+        return jsonOf({
+            limit: 100,
+            next_cursor: null,
+            observed_at: 2000,
+            revision: 1,
+            turn_id: 'u3',
             total_events: 0,
             partial: false,
             items: []
@@ -337,6 +368,7 @@ const helperRow: ThreadSummary = {
 // Optional raw-export fixture overrides, reset by each regression's finally block. The ordinary
 // observer/export tests above continue to use the two live rows.
 let rawRosterRows: ThreadSummary[] | undefined;
+let rawTurnRows: TurnSummary[] | undefined;
 let rawSession: SessionResource | undefined;
 const retiredRow: ThreadSummary = {
     ...helperRow,
@@ -941,8 +973,9 @@ describe('the lossless export read', () => {
         ]);
     });
 
-    it('keeps inactive raw rows and transcripts while filtering the visible roster and ledger join', async () => {
+    it('keeps inactive raw rows, turns and transcripts while filtering the visible roster and ledger join', async () => {
         rawRosterRows = [rosterRow, helperRow, retiredRow];
+        rawTurnRows = [rowRetained, rowRunning];
         // t1 is live despite the stale ledger entry; t3 is the retained soft-deleted row.
         rawSession = { ...session, inactive_thread_ids: ['t1', 't3'] };
 
@@ -950,6 +983,7 @@ describe('the lossless export read', () => {
             const document = await getRawSession('s1');
             const visible = (document as unknown as { threadViews: { id: string }[] }).threadViews;
 
+            expect(document.turns?.map((turn) => turn.id)).toEqual(['u1', 'u3']);
             expect(threadRowsOf(document)).toEqual([
                 ['t1', [{ role: 'user', content: 'root prompt' }]],
                 ['t2', [{ role: 'assistant', content: 'four words' }]],
@@ -982,7 +1016,297 @@ describe('the lossless export read', () => {
             ]);
         } finally {
             rawRosterRows = undefined;
+            rawTurnRows = undefined;
             rawSession = undefined;
+        }
+    });
+
+    it('bounded export explicitly reads an inactive thread and its retained turn and transcript', async () => {
+        rawRosterRows = [rosterRow, helperRow, retiredRow];
+        rawSession = { ...session, inactive_thread_ids: ['t3'] };
+
+        try {
+            const document = await getRawSession('s1', ['u3'], ['t3']);
+            const visible = (document as unknown as { threadViews: { id: string }[] }).threadViews;
+
+            expect(document.turns?.map((turn) => turn.id)).toEqual(['u3']);
+            expect(document.turns?.[0]?.prompt).toBe('retained');
+            expect(threadRowsOf(document)).toEqual([
+                ['t1', []],
+                ['t2', []],
+                ['t3', [{ role: 'assistant', content: 'retained' }]]
+            ]);
+            expect(visible.map((row) => row.id)).toEqual(['t1', 't2']);
+            expect(transcriptRoutes()).toEqual([
+                '/v1/harness/sessions/s1/threads/t3/transcript',
+                '/v1/harness/sessions/s1/threads/t3/transcript/document'
+            ]);
+        } finally {
+            rawRosterRows = undefined;
+            rawSession = undefined;
+        }
+    });
+
+    it('walks every raw turn and roster page, including the deleted target beyond row 100', async () => {
+        // RV6/R7 regression: the wide export pages contain 101 rows apiece. The final
+        // thread is soft-deleted and owns the final turn, so a first-page-only roster
+        // would silently drop both its transcript and its bounded export target.
+        const messageOf = (sequence: number) => [{ role: 'user', content: `message-${sequence}` }];
+        const pagedTurns = Array.from({ length: 101 }, (_, index): TurnSummary => ({
+            ...rowRunning,
+            id: `turn-${index}`,
+            index,
+            promptPreview: `preview-${index}`,
+            promptChars: 10,
+            status: 'done',
+            state: 'done',
+            threadId: `thread-${index}`,
+            updatedAt: index + 1
+        }));
+        const pagedThreads = Array.from({ length: 101 }, (_, sequence): ThreadSummary => ({
+            ...rosterRow,
+            id: `thread-${sequence}`,
+            sequence,
+            label: `Thread ${sequence}`,
+            message_count: 1,
+            has_transcript: true,
+            preview: `message-${sequence}`,
+            ...(sequence === 100 ? { inactive: true, inactive_at: 123 } : {})
+        }));
+        const descendingTurns = [...pagedTurns].reverse();
+        const expectedTurnIds = pagedTurns.map((row) => row.id);
+        const expectedThreadIds = pagedThreads.map((row) => row.id);
+        const expectedTranscriptCalls = pagedThreads
+            .flatMap((row) => [
+                `/v1/harness/sessions/s1/threads/${row.id}/transcript`,
+                `/v1/harness/sessions/s1/threads/${row.id}/transcript/document`
+            ])
+            .sort();
+        const pagedSession: SessionResource = {
+            ...session,
+            turn_count: 101,
+            thread_count: 101,
+            inactive_thread_ids: ['thread-100']
+        };
+        const calls: string[] = [];
+        const json = (value: unknown): Response =>
+            new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        const page = (items: unknown[], nextCursor: string | null) => ({
+            limit: 100,
+            next_cursor: nextCursor,
+            observed_at: 2000,
+            revision: 1,
+            items
+        });
+        const visibleThreadIdsOf = (document: unknown): string[] =>
+            ((document as { threadViews: { id: string }[] }).threadViews ?? []).map((row) => row.id);
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (input: RequestInfo | URL) => {
+                const parsed = new URL(String(input), 'http://raw-pagination.test');
+                const path = parsed.pathname;
+                calls.push(`${path}${parsed.search}`);
+
+                if (path === '/v1/harness/sessions/s1') return json({ session: pagedSession });
+
+                if (path === '/v1/harness/sessions/s1/turns') {
+                    if (
+                        parsed.searchParams.get('limit') !== '100' ||
+                        parsed.searchParams.get('order') !== 'desc' ||
+                        parsed.searchParams.get('include_inactive') !== 'true'
+                    ) {
+                        throw new Error(`unexpected raw turn query: ${parsed.search}`);
+                    }
+                    const cursor = parsed.searchParams.get('cursor');
+                    if (cursor === null) return json(page(descendingTurns.slice(0, 100), 'turns-page-2'));
+                    if (cursor === 'turns-page-2') return json(page(descendingTurns.slice(100), null));
+                    throw new Error(`unexpected turn cursor: ${cursor}`);
+                }
+
+                if (path === '/v1/harness/sessions/s1/threads') {
+                    if (
+                        parsed.searchParams.get('limit') !== '100' ||
+                        parsed.searchParams.get('include_inactive') !== 'true'
+                    ) {
+                        throw new Error(`unexpected raw roster query: ${parsed.search}`);
+                    }
+                    const cursor = parsed.searchParams.get('cursor');
+                    if (cursor === null) return json(page(pagedThreads.slice(0, 100), 'threads-page-2'));
+                    if (cursor === 'threads-page-2') return json(page(pagedThreads.slice(100), null));
+                    throw new Error(`unexpected roster cursor: ${cursor}`);
+                }
+
+                const turnMatch = path.match(/^\/v1\/harness\/sessions\/s1\/turns\/(turn-\d+)$/);
+                if (turnMatch) {
+                    const turnId = turnMatch[1] as string;
+                    const index = Number(turnId.slice('turn-'.length));
+                    const turn = pagedTurns[index];
+                    if (turn === undefined) throw new Error(`unknown turn: ${turnId}`);
+                    return json({
+                        turn: {
+                            ...turn,
+                            prompt: `prompt-${index}`,
+                            thread_id: `thread-${index}`,
+                            started_at: 1,
+                            updated_at: index + 1,
+                            event_count: 0,
+                            partial: false
+                        }
+                    });
+                }
+
+                const eventsMatch = path.match(/^\/v1\/harness\/sessions\/s1\/turns\/(turn-\d+)\/events$/);
+                if (eventsMatch) {
+                    const turnId = eventsMatch[1] as string;
+                    return json({ ...page([], null), turn_id: turnId, total_events: 0, partial: false });
+                }
+
+                const metadataMatch = path.match(
+                    /^\/v1\/harness\/sessions\/s1\/threads\/(thread-\d+)\/transcript$/
+                );
+                if (metadataMatch) {
+                    const threadId = metadataMatch[1] as string;
+                    return json({ transcript: transcriptMetadataOf(threadId, 'instruct', 1) });
+                }
+
+                const documentMatch = path.match(
+                    /^\/v1\/harness\/sessions\/s1\/threads\/(thread-\d+)\/transcript\/document$/
+                );
+                if (documentMatch) {
+                    const threadId = documentMatch[1] as string;
+                    const sequence = Number(threadId.slice('thread-'.length));
+                    return json(transcriptDocumentOf(threadId, 'instruct', messageOf(sequence)));
+                }
+
+                throw new Error(`unstubbed paged export request: ${path}${parsed.search}`);
+            })
+        );
+
+        const full = await getRawSession('s1');
+        const expectedFullRows: [string, unknown][] = expectedThreadIds.map((id, sequence) => [id, messageOf(sequence)]);
+
+        expect(full.turns?.map((turn) => turn.id)).toEqual(expectedTurnIds);
+        expect(full.threads?.map((thread) => thread.id)).toEqual(expectedThreadIds);
+        expect(threadRowsOf(full)).toEqual(expectedFullRows);
+        expect(visibleThreadIdsOf(full)).toEqual(expectedThreadIds.slice(0, 100));
+        expect(calls.filter((call) => call.startsWith('/v1/harness/sessions/s1/turns?'))).toEqual([
+            '/v1/harness/sessions/s1/turns?limit=100&order=desc&include_inactive=true',
+            '/v1/harness/sessions/s1/turns?limit=100&cursor=turns-page-2&order=desc&include_inactive=true'
+        ]);
+        expect(calls.filter((call) => call.startsWith('/v1/harness/sessions/s1/threads?'))).toEqual([
+            '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true',
+            '/v1/harness/sessions/s1/threads?limit=100&cursor=threads-page-2&include_inactive=true'
+        ]);
+        expect(calls.filter((call) => call.includes('/transcript')).sort()).toEqual(expectedTranscriptCalls);
+
+        calls.length = 0;
+        const bounded = await getRawSession('s1', ['turn-100'], ['thread-100']);
+        const expectedBoundedRows: [string, unknown][] = expectedThreadIds.map((id, sequence) => [
+            id,
+            sequence === 100 ? messageOf(sequence) : []
+        ]);
+
+        expect(bounded.turns?.map((turn) => turn.id)).toEqual(['turn-100']);
+        expect(bounded.turns?.[0]?.prompt).toBe('prompt-100');
+        expect(bounded.threads?.map((thread) => thread.id)).toEqual(expectedThreadIds);
+        expect(threadRowsOf(bounded)).toEqual(expectedBoundedRows);
+        expect(visibleThreadIdsOf(bounded)).toEqual(expectedThreadIds.slice(0, 100));
+        expect(calls.filter((call) => call.startsWith('/v1/harness/sessions/s1/turns?'))).toEqual([]);
+        expect(calls.filter((call) => call.startsWith('/v1/harness/sessions/s1/threads?'))).toEqual([
+            '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true',
+            '/v1/harness/sessions/s1/threads?limit=100&cursor=threads-page-2&include_inactive=true'
+        ]);
+        expect(calls.filter((call) => call.includes('/transcript')).sort()).toEqual(
+            [
+                '/v1/harness/sessions/s1/threads/thread-100/transcript',
+                '/v1/harness/sessions/s1/threads/thread-100/transcript/document'
+            ].sort()
+        );
+    });
+
+    it('deduplicates overlapping raw pages by first ID occurrence', async () => {
+        // RV7 overlap regression: page two repeats the first turn and the last roster
+        // row. The repeated turn also proves that deduplication happens BEFORE the
+        // DESC-to-ASC reversal, rather than after `readRawTurns` deduplicates IDs.
+        const missingIdTurn = { ...rowRunning, id: undefined } as unknown as TurnSummary;
+        const missingIdThread = { ...helperRow, id: undefined } as unknown as ThreadSummary;
+        const firstTurnPage = [rowRetained, rowRunning];
+        const secondTurnPage = [rowRetained, missingIdTurn];
+        const firstThreadPage = [rosterRow, helperRow];
+        const secondThreadPage = [helperRow, missingIdThread];
+        const calls: string[] = [];
+        const json = (value: unknown): Response =>
+            new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        const page = (items: unknown[], nextCursor: string | null) => ({
+            limit: 100,
+            next_cursor: nextCursor,
+            observed_at: 2000,
+            revision: 1,
+            items
+        });
+        const turnFirst = '/v1/harness/sessions/s1/turns?limit=100&order=desc&include_inactive=true';
+        const turnSecond = '/v1/harness/sessions/s1/turns?limit=100&cursor=p1&order=desc&include_inactive=true';
+        const threadFirst = '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true';
+        const threadSecond = '/v1/harness/sessions/s1/threads?limit=100&cursor=p1&include_inactive=true';
+
+        rawSession = undefined;
+        rawTurnRows = undefined;
+        rawRosterRows = undefined;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (input: RequestInfo | URL) => {
+                const path = String(input);
+                calls.push(path);
+                if (path === turnFirst) return json(page(firstTurnPage, 'p1'));
+                if (path === turnSecond) return json(page(secondTurnPage, null));
+                if (path === threadFirst) return json(page(firstThreadPage, 'p1'));
+                if (path === threadSecond) return json(page(secondThreadPage, null));
+
+                // Reuse the established identified-turn and transcript fixtures. The
+                // collection routes above are the only new paging behavior under test.
+                return routeOf(path);
+            })
+        );
+
+        try {
+            const document = await getRawSession('s1');
+            const visible = (document as unknown as { threadViews: { id: string }[] }).threadViews;
+
+            expect(document.turns?.map((turn) => turn.id)).toEqual(['u1', 'u3']);
+            expect(document.threads?.map((thread) => thread.id)).toEqual(['t1', 't2']);
+            expect(visible.map((row) => row.id)).toEqual(['t1', 't2']);
+            expect(threadRowsOf(document)).toEqual([
+                ['t1', [{ role: 'user', content: 'root prompt' }]],
+                ['t2', [{ role: 'assistant', content: 'four words' }]]
+            ]);
+            expect(calls.filter((call) => call.startsWith('/v1/harness/sessions/s1/turns?'))).toEqual([
+                turnFirst,
+                turnSecond
+            ]);
+            expect(calls.filter((call) => call.startsWith('/v1/harness/sessions/s1/threads?'))).toEqual([
+                threadFirst,
+                threadSecond
+            ]);
+            expect(
+                calls.filter(
+                    (call) =>
+                        call === '/v1/harness/sessions/s1/turns/u1' ||
+                        call === '/v1/harness/sessions/s1/turns/u3'
+                )
+            ).toEqual(['/v1/harness/sessions/s1/turns/u1', '/v1/harness/sessions/s1/turns/u3']);
+            expect(calls.filter((call) => call.includes('/transcript')).sort()).toEqual(
+                [
+                    '/v1/harness/sessions/s1/threads/t1/transcript',
+                    '/v1/harness/sessions/s1/threads/t1/transcript/document',
+                    '/v1/harness/sessions/s1/threads/t2/transcript',
+                    '/v1/harness/sessions/s1/threads/t2/transcript/document'
+                ].sort()
+            );
+        } finally {
+            rawSession = undefined;
+            rawTurnRows = undefined;
+            rawRosterRows = undefined;
         }
     });
 });

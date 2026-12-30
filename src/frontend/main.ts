@@ -228,6 +228,7 @@ import {
     createViewStateStore,
     displayOf as viewDisplayOf,
     isPendingView,
+    isTerminalTurnStatus,
     panelEntriesOf,
     // T4 (ring grading): the sections of one turn's tree, which is where a per-agent
     // JOURNALED stamp lives on the display wire (`startedAt`/`endedAt`).
@@ -264,7 +265,6 @@ import {
     listProviderModels,
     listSessionBackgroundInstances,
     listSessions,
-    listHarnesses,
     loadBootstrap,
     // The UI-level harness server URL (its own storage key, separate from the provider
     // settings below): read to prefill the dialog field, written by Apply.
@@ -498,7 +498,14 @@ import { formatTokens } from './ui/tokens';
 // the expanded tile collapses it again (`collapse`, the explicit unfocus), and the
 // composer's notched routing label names the resulting target ("Continuing RR1" /
 // "New thread"). Session-wide cancellation stays on the composer's `.composer-stop`.
-import { resolveSubmitTarget, sessionThreadsOf, submitTargetLabel, turnThreadIdOf } from './ui/threads';
+import {
+    effectiveDeletedThreadIdsOf,
+    liveThreadIdsOf,
+    resolveSubmitTarget,
+    sessionThreadsOf,
+    submitTargetLabel,
+    turnThreadIdOf
+} from './ui/threads';
 import type { SessionThreadEntry } from './ui/threads';
 
 // ---------------------------------------------------------------------------
@@ -6182,6 +6189,10 @@ type Instance = {
     // a `TurnSummary`, never a recorded turn). Kept so pending state, activity and
     // reference validation answer without a document walk.
     records: Map<string, TurnSummary>;
+    // Per-turn arrival generations invalidate row-page reads that began before a
+    // newer streamed/document row. The map is session-scoped by id; ids are never
+    // reused across a live session switch without a fresh capture of the counter.
+    turnGenerations?: Map<string, number>;
     // The compiled document store for this instance (T5 R1/R3). It owns the
     // `SessionView` the shell renders and applies the ops frames to it, so state
     // and DOM are updated by ONE addressed mutation per frame — and the only place
@@ -6293,6 +6304,18 @@ type Instance = {
 // cross-channel upsert cannot regress a newer status here either.
 const mergeRecordSummary = (instance: Instance, summary: TurnSummary): void => {
     instance.records.set(summary.id, mergeSummary(instance.records.get(summary.id), summary));
+};
+
+// Read/increment the arrival generation for one turn. A receipt's bounded row-page
+// read captures this value before its first await; any newer accepted row for the
+// same id makes that response obsolete even when both rows share `updatedAt`.
+const turnGeneration = (instance: Instance, turnId: string): number =>
+    instance.turnGenerations?.get(turnId) ?? 0;
+
+const advanceTurnGeneration = (instance: Instance, turnId: string): void => {
+    const generations = instance.turnGenerations ?? new Map<string, number>();
+    instance.turnGenerations = generations;
+    generations.set(turnId, (generations.get(turnId) ?? 0) + 1);
 };
 
 const instances = new Map<string, Instance>();
@@ -6831,6 +6854,7 @@ const ensureInstance = (descriptor: HarnessDescriptor): Instance => {
         resyncGeneration: 0,
         watchGeneration: 0,
         records: new Map<string, TurnSummary>(),
+        turnGenerations: new Map<string, number>(),
         // One store per instance: two harness views must not share a document, and a
         // session switch resets it rather than patching another conversation's tree.
         store: createViewStateStore(),
@@ -7347,10 +7371,6 @@ const harnessCascadeSessions = new Set<string>();
 // arming another row moves the confirmation instead of creating a second pending state.
 let armedHarness: string | undefined;
 
-// Deployment policy is visible before the confirmation, not discovered only by the
-// server's final 409. Keep the sentence identical in the tooltip and the row hint.
-const REQUIRED_HARNESS_DELETE_REASON = 'Required by this deployment and cannot be deleted.';
-
 // The last harness-cascade failure belongs to its row. The topbar pill remains the live
 // status surface, while this text stays beside the row so a reload/repaint cannot hide the
 // reason or make a failed retry look like a fresh, unexplained action.
@@ -7491,21 +7511,8 @@ const emptyStagePane = (): HTMLElement => {
 // session the server reports for the harness must be gone first (the server's 409 guard
 // counts them), and only a completed cleanup may send the harness DELETE. The two
 // destructive kinds of request are sequential: no `Promise.all`, no bulk route.
-// A required descriptor is a preflight refusal, not a confirmation state. Check it on
-// both presses and rebuild the row so the disabled control always has a visible reason.
-const refuseRequiredHarnessDelete = (name: string): boolean => {
-    if (descriptorFor(name)?.required !== true) return false;
-
-    if (armedHarness === name) armedHarness = undefined;
-    harnessDeletionErrors.delete(name);
-    buildHarnesses();
-    setStatus('error', REQUIRED_HARNESS_DELETE_REASON);
-    return true;
-};
-
 const deleteHarnessRow = async (name: string): Promise<void> => {
-    // The first press must never arm a card the deployment has marked required.
-    if (refuseRequiredHarnessDelete(name) || harnessDeletionBlocked()) return;
+    if (harnessDeletionBlocked()) return;
 
     if (armedHarness !== name) {
         // Starting a fresh attempt clears the old row error; the next failure replaces it.
@@ -7515,9 +7522,8 @@ const deleteHarnessRow = async (name: string): Promise<void> => {
         return;
     }
 
-    // The policy may have changed while the row was armed. Re-check before consuming the
-    // confirmation, and keep every other write lock as well.
-    if (refuseRequiredHarnessDelete(name) || harnessDeletionBlocked()) return;
+    // Re-check every write lock before consuming the confirmation.
+    if (harnessDeletionBlocked()) return;
 
     // Second press on the armed row: consume the confirmation BEFORE the first request,
     // so a double pointer event cannot start two cascades.
@@ -7546,19 +7552,6 @@ const deleteHarnessRow = async (name: string): Promise<void> => {
         // leaves no stale confirmation on the control.
         buildHarnesses();
         setStatus('error', cleanup.message);
-        return;
-    }
-
-    // The directory can refresh while the asynchronous cascade is in flight. If the
-    // server now marks the card required, do not send even the final harness DELETE.
-    if (descriptorFor(name)?.required === true) {
-        harnessDeletionErrors.set(name, REQUIRED_HARNESS_DELETE_REASON);
-        // Keep the roster locked while the recovery directory read is in flight; otherwise
-        // another row could start a cascade before this row's retry state is painted.
-        await refreshSessions().catch(() => undefined);
-        removingHarnesses.delete(name);
-        buildHarnesses();
-        setStatus('error', REQUIRED_HARNESS_DELETE_REASON);
         return;
     }
 
@@ -7613,10 +7606,6 @@ const createHarnessDeleteGlyph = (): SVGSVGElement => {
 };
 
 const buildHarnesses = (): void => {
-    // A directory refresh can make an already-armed row required. Drop that stale arm so
-    // a later policy change cannot turn one old press into an unexpected second press.
-    if (armedHarness !== undefined && descriptorFor(armedHarness)?.required === true) armedHarness = undefined;
-
     harnessList.replaceChildren();
     harnessButtons.clear();
     harnessDeleteButtons.clear();
@@ -7628,9 +7617,6 @@ const buildHarnesses = (): void => {
         // siblings and only the select button carries the selection handler.
         const row = el('div', 'harness-row');
         row.dataset.harness = descriptor.name;
-        const required = descriptor.required === true;
-        if (required) row.dataset.required = 'true';
-        else delete row.dataset.required;
 
         const button = el('button', 'harness-item');
         button.type = 'button';
@@ -7664,7 +7650,7 @@ const buildHarnesses = (): void => {
         const remove = el('button', 'harness-delete');
         remove.type = 'button';
         remove.dataset.harness = descriptor.name;
-        const armed = armedHarness === descriptor.name && !required;
+        const armed = armedHarness === descriptor.name;
         const failure = harnessDeletionErrors.get(descriptor.name);
         // Idle draws the @rightless/icons `close` glyph; ARMED swaps in the word
         // "Delete?" — a confirmation label, not an icon, so it stays text.
@@ -7674,20 +7660,16 @@ const buildHarnesses = (): void => {
             'aria-label',
             armed ? `Confirm delete harness ${descriptor.name}` : `Delete harness ${descriptor.name}`
         );
-        // Required policy wins the tooltip: a disabled button must say why it cannot be
-        // used. Failures also remain in the tooltip, while the row hint below is visible
-        // without hover and is the accessible description of the control.
-        remove.title = required
-            ? REQUIRED_HARNESS_DELETE_REASON
-            : armed
-              ? `Delete ${descriptor.title} (${descriptor.name}) permanently, including every session it owns. Press again to confirm, or pick another row to cancel.`
-              : failure !== undefined
-                ? `Delete ${descriptor.title} (${descriptor.name}) failed: ${failure}`
-                : `Delete ${descriptor.title} (${descriptor.name}) permanently. Every session it owns is deleted too.`;
+        // Failures remain in the tooltip, while the row hint below is visible without hover
+        // and is the accessible description of the control.
+        remove.title = armed
+            ? `Delete ${descriptor.title} (${descriptor.name}) permanently, including every session it owns. Press again to confirm, or pick another row to cancel.`
+            : failure !== undefined
+              ? `Delete ${descriptor.title} (${descriptor.name}) failed: ${failure}`
+              : `Delete ${descriptor.title} (${descriptor.name}) permanently. Every session it owns is deleted too.`;
 
         const hintId = `harness-delete-hint-${descriptor.name}`;
         const hintParts: string[] = [];
-        if (required) hintParts.push(REQUIRED_HARNESS_DELETE_REASON);
         if (armed) {
             hintParts.push(
                 `Delete “${descriptor.title}” (${descriptor.name}) permanently? Every session and conversation it owns will be deleted first, and this cannot be undone from the UI.`
@@ -7696,7 +7678,7 @@ const buildHarnesses = (): void => {
         if (!armed && failure !== undefined) hintParts.push(failure);
         if (hintParts.length > 0) remove.setAttribute('aria-describedby', hintId);
         else remove.removeAttribute('aria-describedby');
-        remove.disabled = required || harnessDeletionBlocked() || removingHarnesses.has(descriptor.name);
+        remove.disabled = harnessDeletionBlocked() || removingHarnesses.has(descriptor.name);
 
         remove.addEventListener('click', () => void deleteHarnessRow(descriptor.name));
 
@@ -7714,8 +7696,8 @@ const buildHarnesses = (): void => {
         if (hintParts.length > 0) {
             const hint = el('p', 'field-hint harness-delete-hint', hintParts.join(' '));
             hint.id = hintId;
-            // A failure is an alert as well as visible text; the required-policy hint is
-            // already the disabled button's accessible description.
+            // A failure is an alert as well as visible text, so it remains available when the
+            // control is not hovered or focused.
             if (failure !== undefined && !armed) hint.setAttribute('role', 'alert');
             row.append(hint);
         }
@@ -13359,10 +13341,6 @@ type HarnessSessionCleanup = { ok: true } | { ok: false; message: string };
 // prefix is what lets a failure report "N of M removed" truthfully. There is no rollback
 // and no success claim after a partial cleanup.
 const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanup> => {
-    // Preflight again at the destructive boundary: a directory refresh may have changed
-    // the descriptor after the row was armed.
-    if (descriptorFor(name)?.required === true) return { ok: false, message: REQUIRED_HARNESS_DELETE_REASON };
-
     let listed: SessionSummary[];
 
     try {
@@ -13397,10 +13375,6 @@ const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanu
         };
     }
 
-    // Enumeration is a read, but it can yield while another refresh updates the card.
-    // Refuse before the first session DELETE if the deployment policy became required.
-    if (descriptorFor(name)?.required === true) return { ok: false, message: REQUIRED_HARNESS_DELETE_REASON };
-
     // Tombstoned ids are already gone locally; a late page cannot make this flow send a
     // DELETE for one. `listAllSessions` removed duplicate ids across pages.
     const owned = listed.filter((session) => !deletedSessions.has(session.id));
@@ -13416,17 +13390,6 @@ const deleteHarnessSessions = async (name: string): Promise<HarnessSessionCleanu
         let removed = 0;
 
         for (const session of owned) {
-            // A refresh can land between any two sequential DELETEs. Stop before the next
-            // one as soon as the deployment marks this harness required.
-            if (descriptorFor(name)?.required === true) {
-                return {
-                    ok: false,
-                    message:
-                        `session cleanup failed after ${removed} of ${owned.length} sessions were deleted or already absent ` +
-                        `(${REQUIRED_HARNESS_DELETE_REASON}) Harness ${name} was not deleted.`
-                };
-            }
-
             // A write that owns the app may have started after the confirmation (a submit,
             // an agent save, a session create). Stop BEFORE the next destructive request:
             // the remaining rows stay, and the harness DELETE is not sent.
@@ -13838,30 +13801,6 @@ const paintSessionActions = (): void => {
     sessionNew.disabled = submitting || !booted || archivedSelection;
 };
 
-// Refresh the deployment-policy flags on the harness cards that are already on screen.
-// The session directory and harness catalogue are separate reads; a failed catalogue
-// refresh must not discard the last truthful session list or leave an old required flag.
-const refreshHarnessDirectory = async (): Promise<void> => {
-    try {
-        const page = await listHarnesses();
-        const requiredByName = new Map<string, boolean>(page.items.map((card) => [card.name, card.required === true]));
-        let changed = false;
-
-        presetDescriptors = presetDescriptors.map((descriptor) => {
-            const required = requiredByName.get(descriptor.name);
-            if (required === undefined || descriptor.required === required) return descriptor;
-
-            changed = true;
-            return { ...descriptor, required };
-        });
-
-        if (changed) buildHarnesses();
-    } catch {
-        // The session refresh below remains useful on its own. The next directory read
-        // will retry the policy flags instead of replacing them with a guess.
-    }
-};
-
 // Re-read the directory. A failure is reported in the status pill; the list on
 // screen stays usable (it is the last answer the server gave).
 //
@@ -13876,11 +13815,6 @@ const refreshHarnessDirectory = async (): Promise<void> => {
 // remembered id, the observer's fallback poll); only the manual Refresh BUTTON is
 // gone, never the behaviour behind it.
 const refreshSessions = async (): Promise<void> => {
-    // Refresh required-card policy alongside the session directory. Both reads are
-    // independent: a catalogue failure is retried next time and cannot hide a session
-    // refresh failure (or vice versa).
-    const harnessRefresh = refreshHarnessDirectory();
-
     try {
         // T5 R1: the directory is the COMPACT index — one row per conversation and no
         // display trees at all (`SessionViewSummary`), which is the payload the raw
@@ -13894,8 +13828,6 @@ const refreshSessions = async (): Promise<void> => {
     } catch (error) {
         setStatus('error', `session list: ${messageOf(error)}`);
     }
-
-    await harnessRefresh;
 };
 
 // Does this snapshot still hold work? A running session status, an explicit
@@ -14050,6 +13982,31 @@ const threadTombstoned = (instance: Instance, threadId: string | undefined): boo
 // `threadId`, so one guard covers both surfaces.
 const turnTombstoned = (instance: Instance, turn: { id: string; threadId?: string }): boolean =>
     instance.turnTombstones.has(turn.id) || threadTombstoned(instance, turnThreadIdOf(turn));
+
+// The effective deleted set is derived from the CURRENT roster/ledger, not from
+// the local hard-delete tombstones alone. A live row in the current document
+// revives an id; an older deleted roster entry is retained only while the current
+// document does not name that row live. Local tombstones remain authoritative for
+// an immediate delete and for late frames captured before the DELETE answer.
+const effectiveDeletedThreadIds = (instance: Instance, incomingView?: SessionView): Set<string> => {
+    const view = incomingView ?? instance.compiled ?? instance.store.view();
+    const deleted = view === undefined ? new Set<string>() : effectiveDeletedThreadIdsOf(view);
+    const live = view === undefined ? new Set<string>() : liveThreadIdsOf(view);
+
+    if (view === undefined) {
+        for (const entry of instance.threads) {
+            if (entry.deleted === true) deleted.add(entry.id);
+            else deleted.delete(entry.id);
+        }
+    } else {
+        for (const entry of instance.threads) {
+            if (entry.deleted === true && !live.has(entry.id)) deleted.add(entry.id);
+        }
+    }
+
+    for (const id of instance.threadTombstones) deleted.add(id);
+    return deleted;
+};
 
 // Tombstone a removed thread AND everything it owns: descendant threads (by the
 // roster chain) and every recorded turn that ran in them. A child thread of a
@@ -14587,12 +14544,29 @@ const refreshReceiptRow = (instance: Instance, sessionId: string, turnId: string
         budget.ids.add(turnId);
     }
 
+    // Capture both navigation and per-row arrival generations BEFORE the read.
+    // A response captured before settlement is not allowed to overwrite a row that
+    // the socket has already advanced, even if its timestamp is identical.
+    const ownerGeneration = navigationIntent;
+    const rowGeneration = turnGeneration(instance, turnId);
+
     void readTurnRow(sessionId, turnId)
         .then((row) => {
             const view = instance.compiled;
 
-            // Stale guard: the reader left this conversation while the read ran.
-            if (row === undefined || view === undefined || instance.sessionId !== sessionId) return;
+            // Stale guards: the reader left/rebind this conversation, or a newer
+            // streamed/document row for this id arrived while the page was in flight.
+            if (
+                row === undefined ||
+                view === undefined ||
+                instance.sessionId !== sessionId ||
+                navigationIntent !== ownerGeneration ||
+                turnGeneration(instance, turnId) !== rowGeneration
+            ) {
+                return;
+            }
+            const threadId = turnThreadIdOf(row);
+            if (threadId !== undefined && effectiveDeletedThreadIds(instance).has(threadId)) return;
 
             // Monotonic merge into the ONE document the board and every ops frame share; a
             // stamped row always replaces the optimistic receipt row (./view-state.ts).
@@ -14601,14 +14575,16 @@ const refreshReceiptRow = (instance: Instance, sessionId: string, turnId: string
             // Publish the row that actually won the document merge to the independent
             // record cache. A stale read cannot overwrite a newer streamed status.
             const accepted = summariesOf(view).find((candidate) => candidate.id === row.id);
-            if (accepted !== undefined) mergeRecordSummary(instance, accepted);
+            if (accepted === undefined) return;
+            mergeRecordSummary(instance, accepted);
             instance.store.setView(view);
             refreshPending(instance);
 
-            // Repaint that tile only, through the same board entry an ops frame uses: the row
-            // is the tile's authority, and a whole-document re-apply would erase what the
-            // socket already delivered.
-            instance.view.upsertSummary(row, view);
+            // Repaint the tile from the ACCEPTED row, not the late response. The
+            // board-wide publication also covers roster-only focus panels and a raw
+            // transcript snapshot that still holds the pre-settlement running row.
+            instance.view.upsertSummary(accepted, view);
+            publishCompiledView(instance, view);
             derivePanels(instance);
 
             if (current === instance) setBusy(instance.pending);
@@ -14883,9 +14859,16 @@ const syncThreadFollow = (instance: Instance, reported: readonly string[], sessi
     // thread the roster has not published yet (an optimistic row, a legacy turn), and a
     // `thread` subscription for an unknown id is a protocol error, not a wait — the roster
     // frame that finally names it re-syncs this set (see `applyView`/`applyThreadRowPatch`).
+    const watches = instance.threadWatches ?? new Map<string, { sessionId: string; controller: AbortController }>();
     const wanted = new Set(reported.filter((threadId) => instance.threads.some((entry) => entry.id === threadId)));
 
-    const watches = instance.threadWatches ?? new Map<string, { sessionId: string; controller: AbortController }>();
+    // A soft-deleted row stays hidden, but its watch must survive long enough to
+    // receive the later live row that explicitly revives it. Hard tombstones and
+    // session switches still release their watches through the normal diff below.
+    for (const [threadId, entry] of watches) {
+        if (entry.sessionId !== sessionId) continue;
+        if (instance.threads.some((thread) => thread.id === threadId && thread.deleted === true)) wanted.add(threadId);
+    }
 
     instance.threadWatches = watches;
 
@@ -15086,7 +15069,8 @@ export const reconcileRawSnapshot = (
     inactiveThreads: readonly string[] | undefined,
     retainedSnapshot?: SessionSnapshot,
     excludedThreadIds: ReadonlySet<string> = new Set<string>(),
-    excludedTurnIds: ReadonlySet<string> = new Set<string>()
+    excludedTurnIds: ReadonlySet<string> = new Set<string>(),
+    visibleThreadIds?: ReadonlySet<string>
 ): SessionSnapshot => {
     type RawThreadRow = { id: string; inactive?: boolean; inactiveAt?: number; messages?: unknown };
     type RawThreadView = NonNullable<SessionView['threadViews']>[number];
@@ -15118,6 +15102,18 @@ export const reconcileRawSnapshot = (
         }
         incomingById.set(row.id, merged);
     }
+    // A fresh raw export carries the FULL raw roster, including rows omitted from
+    // the canonical visible roster. Its raw rows can be unmarked even while the
+    // retained ledger/projection says they are inactive; do not mistake that raw
+    // spelling for a live revival. The caller supplies the CANONICAL live ids so a
+    // real revival still wins. Canonical row patches have no retained snapshot and
+    // continue to use their incoming visible rows directly.
+    const visibleIncomingThreadIds =
+        retainedSnapshot !== undefined
+            ? (visibleThreadIds ??
+              (Array.isArray(raw.threadViews) ? new Set(raw.threadViews.map((row) => row.id)) : undefined))
+            : undefined;
+
     const failedIncomingThreadIds = new Set(
         [...incomingById.values()]
             .filter((row) => transcriptRowReadFailed(row))
@@ -15165,6 +15161,21 @@ export const reconcileRawSnapshot = (
             incoming,
             inactiveIds.has(current.id)
         );
+        // R3's raw roster can retain an unmarked row while its compact projection
+        // omits it. Restore the retained deletion marker after the ordinary live-row
+        // merge; an actually revived row is present in `threadViews` and is not
+        // forced back to inactive.
+        if (
+            visibleIncomingThreadIds !== undefined &&
+            incoming !== undefined &&
+            !visibleIncomingThreadIds.has(current.id) &&
+            inactiveIds.has(current.id)
+        ) {
+            merged.inactive = true;
+            const retainedRow = retainedById.get(current.id);
+            if (retainedRow?.inactiveAt !== undefined) merged.inactiveAt = retainedRow.inactiveAt;
+            else delete merged.inactiveAt;
+        }
         // If the incoming row explicitly carries `messages: undefined`, the spread
         // above erases the backfill just performed. Reapply the legacy undefined
         // fallback after merging; explicit [] never takes this branch.
@@ -15266,6 +15277,80 @@ export const reconcileRawSnapshot = (
     } as SessionSnapshot;
 };
 
+// Reconcile only the lifecycle fields of raw turns from an accepted compiled view.
+// The raw snapshot is also the lossless transcript/export source, so its recorded
+// events, event times and verbatim prompt are deliberately retained. A stale raw
+// `running` row can therefore never outrank a streamed `done/error/cancelled` row
+// when the board computes Stop/Delete protection.
+const reconcileRawSnapshotTurns = (
+    snapshot: SessionSnapshot,
+    view: SessionView,
+    excludedThreadIds: ReadonlySet<string> = new Set<string>(),
+    excludedTurnIds: ReadonlySet<string> = new Set<string>()
+): SessionSnapshot => {
+    if (!Array.isArray(snapshot.turns)) return snapshot;
+
+    const accepted = new Map<string, TurnSummary>();
+    for (const row of summariesOf(view)) accepted.set(row.id, row);
+
+    let changed = false;
+    const turns = snapshot.turns.map((raw) => {
+        const threadId = turnThreadIdOf(raw);
+        if (excludedTurnIds.has(raw.id) || (threadId !== undefined && excludedThreadIds.has(threadId))) return raw;
+
+        const summary = accepted.get(raw.id);
+        if (summary === undefined) return raw;
+
+        const next = {
+            ...raw,
+            status: summary.status,
+            updatedAt: summary.updatedAt,
+            index: summary.index
+        } as SessionTurn;
+        if (summary.startedAt === undefined) delete next.startedAt;
+        else next.startedAt = summary.startedAt;
+        if (summary.threadId !== undefined) next.threadId = summary.threadId;
+        if (summary.threadLabel !== undefined) next.threadLabel = summary.threadLabel;
+
+        if (
+            raw.status !== next.status ||
+            raw.updatedAt !== next.updatedAt ||
+            raw.index !== next.index ||
+            raw.startedAt !== next.startedAt ||
+            raw.threadId !== next.threadId ||
+            raw.threadLabel !== next.threadLabel
+        ) {
+            changed = true;
+            return next;
+        }
+
+        return raw;
+    });
+
+    return changed ? { ...snapshot, turns } : snapshot;
+};
+
+// Publish an accepted compiled view to the board and, when an explicit raw export
+// exists, reconcile its turn lifecycle without discarding the raw event payload.
+const publishCompiledView = (instance: Instance, view: SessionView): void => {
+    if (instance.snapshot !== undefined) {
+        const reconciled = reconcileRawSnapshotTurns(
+            instance.snapshot,
+            view,
+            instance.threadTombstones,
+            instance.turnTombstones
+        );
+        if (reconciled !== instance.snapshot) {
+            instance.snapshot = reconciled;
+            instance.view.setSessionSnapshot(reconciled);
+        }
+    }
+
+    // This is intentionally a board-wide repaint, not just the addressed tile:
+    // roster-only focus panels and raw-snapshot protection read the same rows.
+    instance.view.setSessionView(view);
+};
+
 // T3: one roster row moves — the reducer BOTH paths share: the session subscription's
 // `thread.upsert` (./view-shell.ts `applyUpdate`) and the followed thread's own
 // subscription. The frame carries the whole row (../shared/harness-stream.ts:619-627), so
@@ -15317,7 +15402,12 @@ const applyThreadRowPatch = (
     );
     const floor = floors.length === 0 ? undefined : Math.max(...floors);
 
-    if (stamp !== undefined && floor !== undefined && Number.isFinite(stamp.at) && stamp.at < floor) return;
+    if (stamp !== undefined && floor !== undefined && Number.isFinite(stamp.at) && stamp.at < floor) {
+        // A rejected replay is still a reason to repaint the accepted state: the
+        // roster-only panel/raw snapshot may have changed since the last paint.
+        if (instance.compiled !== undefined) publishCompiledView(instance, instance.compiled);
+        return;
+    }
 
     const view = instance.compiled;
 
@@ -15372,8 +15462,17 @@ const applyThreadRowPatch = (
             instance.threadTombstones,
             instance.turnTombstones
         );
+        if (view !== undefined) {
+            instance.snapshot = reconcileRawSnapshotTurns(
+                instance.snapshot,
+                view,
+                instance.threadTombstones,
+                instance.turnTombstones
+            );
+        }
         instance.view.setSessionSnapshot(instance.snapshot);
     }
+    if (view !== undefined) publishCompiledView(instance, view);
 
     // The applied mark moves with an APPLIED patch only — a refused (older) frame leaves
     // the newer mark in place, which is the whole point of the guard above.
@@ -15501,6 +15600,36 @@ const treeSignatureOf = (row: TurnSummary): string =>
 const rowMoved = (previous: TurnSummary | undefined, next: TurnSummary): boolean =>
     previous === undefined || treeSignatureOf(previous) !== treeSignatureOf(next);
 
+// A whole-document read can be composed from several routes captured at different
+// moments. If a thread row was explicitly patched by the stream at the document's
+// own stamp (or newer), keep that patched row instead of letting the older roster
+// page overwrite it. This is the roster twin of the per-turn merge below and is
+// deliberately limited to rows with an applied stream mark; ordinary documents
+// retain their authoritative revival/deletion behavior.
+const preservePatchedThreadRows = (instance: Instance, session: SessionView): SessionView => {
+    const stamp = session.updatedAt;
+    if (typeof stamp !== 'number' || !Number.isFinite(stamp)) return session;
+
+    const currentView = instance.compiled?.id === session.id ? instance.compiled : instance.store.view();
+    const currentRows = new Map<string, ThreadRow>();
+    for (const row of (currentView?.threads ?? []) as unknown as ThreadRow[]) currentRows.set(row.id, row);
+    for (const row of (currentView?.threadViews ?? []) as unknown as ThreadRow[]) currentRows.set(row.id, row);
+
+    const preserve = <T extends { id: string }>(row: T): T => {
+        const applied = instance.threadRowMarks?.get(row.id);
+        if (applied === undefined || applied < stamp) return row;
+        return (currentRows.get(row.id) as T | undefined) ?? row;
+    };
+
+    return {
+        ...session,
+        ...(Array.isArray(session.threadViews)
+            ? { threadViews: session.threadViews.map((row) => preserve(row)) }
+            : {}),
+        ...(Array.isArray(session.threads) ? { threads: session.threads.map((row) => preserve(row)) } : {})
+    };
+};
+
 const applyView = (instance: Instance, session: SessionView): void => {
     // R8: a snapshot for a session this page deleted must never re-point the card
     // at it. The tombstone covers the observer/poll/resync/openSession/enqueue
@@ -15551,6 +15680,7 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // evidence across a snapshot that omits it; a genuinely newer live row still revives through
     // sessionThreadsOf's established row-first rule.
     session = normalizeSessionThreadViews(session, retainedInactiveThreadIds(instance));
+    session = preservePatchedThreadRows(instance, session);
     markSnapshot(instance, session);
 
     // --- deletion tombstones (S3) ---------------------------------------
@@ -15559,22 +15689,15 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // snapshots for any other session id, so an id can never be tombstoned/learned
     // across a session boundary (N1).
 
-    // Every inbound record is filtered through the tombstones BEFORE anything is
-    // stored or rendered — including a STALE snapshot, which may otherwise still
-    // carry a thread this client already deleted.
-    const incomingTurns = session.turns.filter((turn) => !turnTombstoned(instance, turn));
     const incomingThreads = sessionThreadsOf(session).filter((entry) => !instance.threadTombstones.has(entry.id));
 
-    // Learn deletions from this AUTHORITATIVE snapshot (it passed the stale guard):
-    // whatever the previous roster/records had and this one no longer has is gone,
-    // and its turns/descendants go with it. A stale answer never reaches this code,
-    // so it can neither learn a phantom deletion nor drop a newer turn (N2).
+    // Learn deletions from this AUTHORITATIVE snapshot (it passed the stale guard)
+    // BEFORE filtering its turns. A non-empty legacy roster can remove a live row
+    // without an inactive ledger; the retained running/queued records must retire in
+    // the same pass, or they would keep the composer in Stop after the row disappears.
+    // A stale answer never reaches this code, so it can neither learn a phantom
+    // deletion nor drop a newer turn (N2).
     const nextThreadIds = new Set(incomingThreads.map((entry) => entry.id));
-    const externallyDeletedThreadIds = new Set<string>([
-        ...(session.inactiveThreads ?? []),
-        ...instance.threads.filter((entry) => entry.deleted === true).map((entry) => entry.id),
-        ...incomingThreads.filter((entry) => entry.deleted === true).map((entry) => entry.id)
-    ]);
     for (const entry of instance.threads) {
         // A retained soft-delete marker is not a permanent local tombstone. The board's deletion
         // ledger hides it and a later live row can revive it; only genuinely removed live rows
@@ -15583,6 +15706,22 @@ const applyView = (instance: Instance, session: SessionView): void => {
             tombstoneThread(instance, entry.id, instance.threads);
         }
     }
+
+    // Every inbound record is filtered through the tombstones BEFORE anything is
+    // stored or rendered — including a STALE snapshot, which may otherwise still
+    // carry a thread this client already deleted. Re-read the effective set after
+    // learning roster removals so their descendants and retained turns are excluded.
+    const deletedThreadIds = effectiveDeletedThreadIds(instance, session);
+    const incomingTurns = session.turns.filter((turn) => {
+        const threadId = turnThreadIdOf(turn);
+        return (
+            !turnTombstoned(instance, turn) &&
+            (threadId === undefined || !deletedThreadIds.has(threadId))
+        );
+    });
+    const externallyDeletedThreadIds = new Set(
+        [...deletedThreadIds].filter((id) => !instance.threadTombstones.has(id))
+    );
 
     const nextTurnIds = new Set(incomingTurns.map((turn) => turn.id));
     for (const id of instance.records.keys()) {
@@ -15595,6 +15734,50 @@ const applyView = (instance: Instance, session: SessionView): void => {
             instance.turnTombstones.add(id);
         }
     }
+
+    // Merge each incoming row against BOTH the currently rendered document and the
+    // independent record cache before installing anything. A whole document is
+    // authoritative for membership, but it is not authoritative for a newer row
+    // that a stream already delivered at the same or a later per-turn stamp.
+    const knownRows = new Map<string, TurnSummary>();
+    const storedView = instance.store.view();
+    const heldView =
+        instance.compiled?.id === session.id
+            ? instance.compiled
+            : storedView?.id === session.id
+              ? storedView
+              : undefined;
+    for (const row of summariesOf(heldView)) knownRows.set(row.id, row);
+
+    const records = new Map<string, TurnSummary>();
+    const rejectedTurnIds = new Set<string>();
+    const acceptedTurns = incomingTurns.map((turn) => {
+        const known = knownRows.get(turn.id);
+        const cached = instance.records.get(turn.id);
+        let accepted = cached;
+        if (known !== undefined) accepted = mergeSummary(accepted, known);
+        const prior = accepted ?? known;
+        accepted = mergeSummary(accepted, turn);
+        if (accepted !== turn) rejectedTurnIds.add(turn.id);
+        if (accepted !== prior) advanceTurnGeneration(instance, turn.id);
+        records.set(turn.id, accepted);
+        return accepted;
+    });
+    instance.records = records;
+
+    // Install the VISIBLE compiled projection only after the raw/record tombstone
+    // pass above. `instance.snapshot` is deliberately untouched: retained raw turns
+    // stay available to transcript export and internal reconciliation even though
+    // their cards are absent from this display document. The rows below are the
+    // ACCEPTED merges, never the unmerged response rows.
+    const visibleTurnIds = new Set(acceptedTurns.map((turn) => turn.id));
+    const visibleDisplays = { ...session.displays };
+    for (const turnId of Object.keys(visibleDisplays)) {
+        // A display tree from a rejected row is stale too: keep the accepted
+        // row and either carry its existing tree or let the plane re-read it.
+        if (!visibleTurnIds.has(turnId) || rejectedTurnIds.has(turnId)) delete visibleDisplays[turnId];
+    }
+    session = { ...session, turns: acceptedTurns, displays: visibleDisplays };
 
     // This snapshot is the newest one this instance has applied, so everything the
     // reader sees comes from it: the frozen team, the live per-agent model map,
@@ -15612,18 +15795,8 @@ const applyView = (instance: Instance, session: SessionView): void => {
     instance.sessionModel = typeof session.model === 'string' ? session.model : undefined;
     instance.discovered = Array.isArray(session.discoveredTools) ? [...session.discoveredTools] : undefined;
 
-    // Authoritative records: latest snapshot, keyed by the server's stable id.
-    // MONOTONIC per id: a stale snapshot may not replace a record this instance
-    // already holds in a newer revision, otherwise `pending`/activity would flicker
-    // back to a state the observer has already moved past.
-    const records = new Map<string, TurnSummary>();
-    for (const turn of incomingTurns) {
-        // Use the document's merge predicate here too: besides rejecting older
-        // rows, this lets a stamped server row replace a local optimistic receipt
-        // even when the receipt's local clock is ahead of the server clock.
-        records.set(turn.id, mergeSummary(instance.records.get(turn.id), turn));
-    }
-    instance.records = records;
+    // `records` was built from the accepted rows above. Keep it as the single
+    // pending/activity authority; never replace it with the response's raw rows.
 
     // R2/R4 (the display-read flood): a document read is now ROWS ONLY (./view-shell.ts
     // `getView` passes `visibleTurns: 0`), so the trees this instance had already painted
@@ -15715,7 +15888,6 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // roster did — so the follow set is re-derived here, not only from the board.
     syncThreadFollow(instance, instance.view.followedThreads());
 
-    instance.view.setSessionView(session);
     if (instance.snapshot !== undefined) {
         const incomingRows = [
             ...(Array.isArray(session.threads) ? (session.threads as unknown as ThreadRow[]) : []),
@@ -15729,7 +15901,14 @@ const applyView = (instance: Instance, session: SessionView): void => {
             instance.threadTombstones,
             instance.turnTombstones
         );
+        instance.snapshot = reconcileRawSnapshotTurns(
+            instance.snapshot,
+            session,
+            instance.threadTombstones,
+            instance.turnTombstones
+        );
     }
+    publishCompiledView(instance, session);
     // The transcript dialog repaints from the newest authority the board holds: the
     // raw document after an explicit export read, the compiled rows otherwise.
     instance.view.setSessionSnapshot(instance.snapshot);
@@ -15747,7 +15926,7 @@ const applyView = (instance: Instance, session: SessionView): void => {
     // thread that merely has no turn (a delegated child, the agent default
     // conversation) is legitimate and must survive every snapshot.
     const focusedAfterReconcile = instance.view.focusedThread();
-    if (focusedAfterReconcile !== undefined && instance.threadTombstones.has(focusedAfterReconcile)) {
+    if (focusedAfterReconcile !== undefined && deletedThreadIds.has(focusedAfterReconcile)) {
         instance.view.clearFocus();
     }
 
@@ -15974,7 +16153,8 @@ const refreshTranscriptSnapshot = async (
             session.inactiveThreads,
             retainedSnapshot,
             instance.threadTombstones,
-            instance.turnTombstones
+            instance.turnTombstones,
+            instance.compiled === undefined ? undefined : liveThreadIdsOf(instance.compiled)
         );
 
         // Restore rows whose raw response lost the publication watermark race. Use the
@@ -16003,6 +16183,17 @@ const refreshTranscriptSnapshot = async (
             publication.published.set(threadId, { token: Math.max(lastPublished, rawToken), payload });
         }
         instance.snapshot = reconciled;
+        // The raw composition may have been captured before a streamed terminal
+        // row. Reapply the ACCEPTED compiled lifecycle onto its turns while
+        // retaining the raw events/messages that make this document lossless.
+        if (instance.compiled !== undefined) {
+            instance.snapshot = reconcileRawSnapshotTurns(
+                instance.snapshot,
+                instance.compiled,
+                instance.threadTombstones,
+                instance.turnTombstones
+            );
+        }
         // The raw read is also a freshness authority; do not let an older queued document follow it.
         markSnapshot(instance, session);
         instance.view.setSessionSnapshot(instance.snapshot);
@@ -16059,6 +16250,21 @@ const reconcileDeletedThread = (
 ): void => {
     if (instance.sessionId !== sessionId) return;
 
+    // A row frame can advance `snapshotMark` without advancing the held document's
+    // own stamp. Remember that stamp so a stale DELETE can still contribute its
+    // session-level pending fields when the DELETE document is newer than the last
+    // whole document; the rows themselves remain guarded by applyView.
+    const heldCompiled = instance.compiled;
+    const heldDocumentStamp = heldCompiled?.updatedAt;
+    const deleteDocumentStamp = session.updatedAt;
+    const deleteSessionStateIsNewer =
+        heldCompiled !== undefined &&
+        heldCompiled.id === sessionId &&
+        session.id === sessionId &&
+        (typeof deleteDocumentStamp !== 'number' ||
+            typeof heldDocumentStamp !== 'number' ||
+            deleteDocumentStamp >= heldDocumentStamp);
+
     tombstoneThread(instance, threadId, instance.threads);
     applyView(instance, session);
 
@@ -16083,12 +16289,20 @@ const reconcileDeletedThread = (
               }
             : {};
 
+        const rejectedDeleteSnapshot = instance.compiled === heldCompiled;
         instance.compiled = {
             ...instance.compiled,
             turns: summariesOf(instance.compiled).filter((turn) => !turnTombstoned(instance, turn)),
             ...compactThreads,
             ...rawThreads
         };
+        // If applyView rejected the DELETE as stale for its rows, retain its
+        // newer session-level pending facts without importing its older rows.
+        // A newer held document keeps its own status/queue instead of regressing.
+        if (rejectedDeleteSnapshot && deleteSessionStateIsNewer && !deletedSessions.has(sessionId)) {
+            if (typeof session.status === 'string') instance.compiled.status = session.status;
+            instance.compiled.queueDepth = queueDepthOf(session);
+        }
         instance.store.setView(instance.compiled);
     }
 
@@ -16123,6 +16337,13 @@ const reconcileDeletedThread = (
     // Same app-facing effect as the normal document path: the selected view paints
     // the current instance's derived panels (or hides empty hosts).
     if (current === instance) paintPanels();
+
+    // DELETE can be rejected by applyView's row watermark before its normal
+    // pending pass. Recompute from the tombstone-filtered records and compiled
+    // session after focus/panel reconciliation, then repaint only the selected
+    // instance's busy controls so Stop/Delete cannot paint a stale intermediate state.
+    refreshPending(instance);
+    if (current === instance) setBusy(instance.pending);
 
     // T7b (R6): this is the one roster change that lands AFTER `applyView` already painted (the
     // tombstone filter above runs after it), and `view.threadAgents` is part of the dialog's
@@ -16314,6 +16535,9 @@ const refreshPending = (instance: Instance): void => {
 // and the frozen team the re-read did not carry, which is why an accepted second task
 // painted as `error` behind the first.
 const applyReceiptRow = (instance: Instance, record: TurnRowView, receipt: TaskReceipt): void => {
+    const threadId = turnThreadIdOf(record);
+    if (threadId !== undefined && effectiveDeletedThreadIds(instance).has(threadId)) return;
+
     // The queue figure is the row's position; a steer does not open a new slot.
     const live = receipt.status === 'queued' || receipt.status === 'running';
 
@@ -16332,6 +16556,9 @@ const applyReceiptRow = (instance: Instance, record: TurnRowView, receipt: TaskR
         );
         if (typeof receipt.queue_position === 'number') compiled.queueDepth = receipt.queue_position;
 
+        // Invalidate any older receipt row-page read before merging this ack. The
+        // subsequent refreshReceiptRow captures the new generation itself.
+        advanceTurnGeneration(instance, record.id);
         upsertSummary(compiled, record);
         // Cache the row that survived the document's optimistic/monotonic merge,
         // not a late receipt that the document correctly rejected.
@@ -16341,6 +16568,7 @@ const applyReceiptRow = (instance: Instance, record: TurnRowView, receipt: TaskR
         // The store and the document are ONE object (./view-state.ts), so the board and any
         // ops frame now read the row this receipt accepted.
         instance.store.setView(compiled);
+        publishCompiledView(instance, compiled);
 
         // T52: this receipt just grew the document the board renders, and a row painted from a
         // receipt carries NO display tree (./view-api.ts `rowFromReceipt` states identity, status
@@ -16453,8 +16681,8 @@ const stopWatching = (): void => {
 // tree nobody has watched change, and — the visible one — the settle branch SKIPS
 // `applyOpsToActivity`, so the frame's own event deltas were dropped and the agent's activity
 // ring lost the opening events of the very turn that queued.
-const turnStatusIsSettled = (status: unknown): boolean =>
-    status === 'done' || status === 'error' || status === 'cancelled';
+// `isTerminalTurnStatus` is the shared implementation of the enumeration above;
+// the row merge and the ops settlement path both use that one contract definition.
 
 // Apply one projected ops frame to this instance's document and DOM (T24).
 //
@@ -16464,14 +16692,32 @@ const turnStatusIsSettled = (status: unknown): boolean =>
 // store, the same record map and the same tile, so there is exactly one reducer here
 // and neither path keeps a private copy of the rules.
 const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type: 'ops' }>): void => {
-    // S3: a turn removed by a delete this client performed must never come back.
-    // The tombstone — not arrival order — decides.
-    if (instance.turnTombstones.has(item.turnId)) return;
+    const summaryOp = (item.ops ?? []).find((op) => op.op === 'turn');
+    const currentView = instance.store.view();
+    const heldSummary = summariesOf(currentView).find((row) => row.id === item.turnId);
+    const incomingThreadId =
+        summaryOp?.op === 'turn'
+            ? (turnThreadIdOf(summaryOp.summary) ?? turnThreadIdOf(heldSummary))
+            : turnThreadIdOf(heldSummary);
+    const deletedThreadIds = effectiveDeletedThreadIds(instance);
+
+    // S3 + the durable inactive ledger: a turn removed by a delete this client
+    // performed, or by a soft delete learned on a previous reload, must never
+    // come back through a late stream frame. A live roster row has already been
+    // removed from `deletedThreadIds`, so an explicit revival remains admissible.
+    if (
+        instance.turnTombstones.has(item.turnId) ||
+        (incomingThreadId !== undefined && deletedThreadIds.has(incomingThreadId))
+    ) {
+        return;
+    }
 
     // The document as it stood WHEN this frame arrived. The activity reducer resolves
     // an agent by section id against it, because `section:remove` names a section the
     // post-state no longer holds.
-    const before = instance.store.view();
+    const before = currentView;
+    const priorRows = new Map<string, TurnSummary>();
+    for (const row of summariesOf(currentView)) priorRows.set(row.id, row);
 
     // 1. state first: the store applies every addressed mutation to the one
     //    document this instance renders.
@@ -16480,10 +16726,33 @@ const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type:
     if (view === undefined) return;
     instance.compiled = view;
 
+    // Route the row half with the row that actually won the document merge. This
+    // matters when a late response loses to a terminal row: the tile must not paint
+    // the rejected queued/running payload a second time.
+    const acceptedRows = new Map<string, TurnSummary>();
+    for (const row of summariesOf(view)) acceptedRows.set(row.id, row);
+    const routedOps: TurnDisplayOp[] = (item.ops ?? []).map((op) => {
+        if (op.op !== 'turn') return op;
+        const accepted = acceptedRows.get(op.summary.id);
+        return accepted === undefined ? op : { ...op, summary: accepted };
+    });
+
+    const acceptedIncomingOps = new Set<TurnDisplayOp>();
+    for (const op of item.ops ?? []) {
+        if (op.op !== 'turn') continue;
+        const prior = priorRows.get(op.summary.id);
+        // A newer accepted arrival invalidates any receipt row-page read that
+        // started before this frame. Rejected stale rows do not advance the
+        // generation; their own merge guard remains the authority for the response.
+        if (mergeSummary(prior, op.summary) === op.summary) {
+            acceptedIncomingOps.add(op);
+            advanceTurnGeneration(instance, op.summary.id);
+        }
+    }
+
     // 2. the row upsert that rode inside the frame (`{ op: 'turn' }`) refreshes
     //    the record cache and the derived chrome. A frame that only patches nodes
     //    changes none of that, so this stays cheap.
-    const summaryOp = (item.ops ?? []).find((op) => op.op === 'turn');
     if (summaryOp !== undefined && summaryOp.op === 'turn') {
         if (!turnTombstoned(instance, summaryOp.summary)) {
             // `store.applyItem` already applied `upsertSummary`'s optimistic and
@@ -16496,11 +16765,15 @@ const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type:
         refreshPending(instance);
     }
 
+    // Repaint from the accepted merged document immediately. Roster-only focus
+    // panels and raw-snapshot protection do not depend on a later header frame.
+    publishCompiledView(instance, view);
+
     // 3. DOM: route the ops to the tile by explicit turn id. A missing tile means
     //    this frame belongs to a turn this view does not hold (another tab, or the
     //    row has not arrived yet): the closing `view` frame reconciles it, so
     //    guessing here would be a client-side projection.
-    let applied = instance.view.applyOps(item.turnId, item.ops ?? [], view);
+    let applied = instance.view.applyOps(item.turnId, routedOps, view);
 
     // T47: a `turn.upsert` for a row this instance has NEVER held (another tab started a
     // conversation, or the server minted a second thread mid-run). The session scope
@@ -16530,14 +16803,14 @@ const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type:
 
         if (held) {
             applied = true;
-            instance.view.upsertSummary(summaryOp.summary, view);
+            const accepted = acceptedRows.get(summaryOp.summary.id) ?? summaryOp.summary;
+            instance.view.upsertSummary(accepted, view);
         }
     }
 
-    if (!applied) return;
-
     // Panels: the compact trees changed, so the scratch board follows — the
-    // same derivation the document path uses, never an event scan.
+    // same derivation the document path uses, never an event scan. This also
+    // runs for a roster-only turn with no tile to route the frame to.
     derivePanels(instance);
 
     // Activity: the raw stream mutated the live ring set from every event
@@ -16545,11 +16818,23 @@ const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type:
     // ops this frame names. A frame that ENDS a turn instead recomputes from the
     // document, because the row it just upserted is now the authority for what is
     // still running (and a `view` frame does the same in `applyView`).
-    // `rowOp` names the parameter to dodge the `op` callback parameter the `summaryOp` lookup
-    // above already binds in this same scope.
     const settlesTurn = (item.ops ?? []).some(
-        (rowOp) => rowOp.op === 'turn' && turnStatusIsSettled(rowOp.summary.status)
+        (rowOp) =>
+            rowOp.op === 'turn' &&
+            acceptedIncomingOps.has(rowOp) &&
+            isTerminalTurnStatus(rowOp.summary.status)
     );
+
+    if (!applied) {
+        // A row-only frame can still settle a roster-only panel even when no tile
+        // exists. Do not leave its action bar or pending chrome behind.
+        if (settlesTurn) refreshActivity(instance);
+        if (current === instance) {
+            paintPanels();
+            setBusy(instance.pending);
+        }
+        return;
+    }
 
     // T44: a settling row for a turn this instance is NOT streaming. `display.ops` rides the
     // `turn` scope only (../shared/harness-stream.ts:201) and `followTurnFlow` holds ONE
@@ -16569,7 +16854,7 @@ const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type:
         scheduleDisplayRefresh(instance, settledNow ? { exceptTurnId: item.turnId } : {});
         refreshActivity(instance);
     } else {
-        applyOpsToActivity(instance.activity, before, item.turnId, item.ops ?? []);
+        applyOpsToActivity(instance.activity, before, item.turnId, routedOps);
 
         // T4: THIS frame is the evidence. Every agent its ops address has just produced a
         // frame in THIS view, which is the only clock the display wire offers (it carries no
@@ -16578,7 +16863,7 @@ const applyOpsFrame = (instance: Instance, item: Extract<ViewStreamItem, { type:
         // sweeping, and what lets a composing one still the instant the frames stop.
         const frameNow = Date.now();
 
-        stampActivityFromOps(instance.activityStamps, viewDisplayOf(view, item.turnId), item.ops ?? [], frameNow);
+        stampActivityFromOps(instance.activityStamps, viewDisplayOf(view, item.turnId), routedOps, frameNow);
         syncInstanceActivityStamps(instance, frameNow);
 
         if (current === instance) paintAgentRings(instance.activity, instance.activityStamps);
@@ -16695,7 +16980,7 @@ const applyHeaderPatch = (instance: Instance, patch: RenderSessionView): void =>
     // derives them — no new rules, one authority.
     refreshPending(instance);
     refreshActivity(instance);
-    instance.view.setSessionView(view);
+    publishCompiledView(instance, view);
 
     // R1/R2: the patch carries the session's own outcome (`status` + `lastError`), so the
     // session-scoped note repaints from it — the same rule the document path uses, and the
@@ -17457,10 +17742,7 @@ const paintControls = (): void => {
     // re-checks, so this is only the visible state.
     const harnessDeletionsBlocked = harnessDeletionBlocked();
     for (const [name, button] of harnessDeleteButtons) {
-        // Required policy is a row-level refusal, not a transient busy lock. Keep it
-        // disabled during every subsequent busy-state repaint.
-        button.disabled =
-            harnessDeletionsBlocked || removingHarnesses.has(name) || descriptorFor(name)?.required === true;
+        button.disabled = harnessDeletionsBlocked || removingHarnesses.has(name);
     }
     // T4: a row's ENABLEMENT is painted by ONE painter (`paintToolRowEnablement`), and this
     // pass is what keeps it honest while its own write is in flight (and while the transport comes

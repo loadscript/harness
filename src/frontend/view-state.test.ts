@@ -43,6 +43,7 @@ import {
     findNode,
     isNewerSummary,
     isPendingView,
+    mergeSummary,
     nodesOf,
     panelEntriesOf,
     pendingKeyOf,
@@ -618,6 +619,24 @@ describe('applyOpsToDisplay and upsertSummary', () => {
         expect(isNewerSummary(undefined, summary())).toBe(false);
         expect(isNewerSummary(summary({ updatedAt: T + 5 }), summary({ updatedAt: T + 9 }))).toBe(false);
         expect(isNewerSummary(summary({ updatedAt: T + 9 }), summary({ updatedAt: undefined as unknown as number }))).toBe(false);
+    });
+
+    it('absorbs late live rows at a terminal row\'s equal timestamp in both directions', () => {
+        const running = summary({ status: 'running', state: 'streaming', updatedAt: T + 30 });
+        const done = summary({ status: 'done', state: 'done', detail: 'm1', updatedAt: T + 30 });
+        const queued = summary({ status: 'queued', state: 'queued', updatedAt: T + 30 });
+
+        // Settlement wins the equal-stamp race in either arrival order. The full
+        // objects are asserted so a status-only false positive cannot hide a bad merge.
+        expect(mergeSummary(running, done)).toEqual(done);
+        expect(mergeSummary(done, running)).toEqual(done);
+        expect(mergeSummary(done, queued)).toEqual(done);
+
+        const document = view([running], {});
+        upsertSummary(document, done);
+        expect(document.turns).toEqual([done]);
+        upsertSummary(document, queued);
+        expect(document.turns).toEqual([done]);
     });
 
     it('prunes a display tree whose row the document no longer names', () => {

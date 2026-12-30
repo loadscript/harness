@@ -39,7 +39,6 @@ import {
 } from './api';
 import { projectDisplay, projectRow, projectStep } from './display-project';
 import {
-    ascRows,
     createDisplayLoader,
     createSessionView,
     inactiveThreadLedgerOf,
@@ -1210,9 +1209,53 @@ const sessionStub = (sessionId: string): SessionView => ({
 //
 // The return is typed as the shell's existing snapshot parameter
 // (`ui/thread-transcript.ts` quotes `SessionSnapshot`), assembled from canonical
-// reads. The cast at the end is nominal only: every field the builder needs is
-// composed above, and the remaining protocol fields (`threads[].messages`) are the
-// transcript documents, which the caller reads through this same function.
+// reads. Both wide page reads opt into `include_inactive`: the raw document must contain retained
+// deleted threads/turns even though the canonical UI pages hide those families. The cast at the end
+// is nominal only: every field the builder needs is composed above, and the remaining protocol
+// fields (`threads[].messages`) are the transcript documents, which the caller reads through this
+// same function.
+// A raw export is a complete collection, not the shell's 100-row display window.
+// The callback keeps each request on the canonical page adapter, so the first page
+// retains the existing limit/order/include_inactive query and later pages only add
+// the opaque cursor. Pages are concatenated in server order and deduplicated by row
+// ID, retaining the first occurrence; the turn caller then reverses the complete DESC
+// stream once, which preserves the old ascending export order.
+type RawExportPage<T> = {
+    items: T[];
+    nextCursor: string | null;
+};
+
+const readAllRawExportPages = async <T extends { id: string }>(
+    readPage: (cursor?: string) => Promise<RawExportPage<T>>
+): Promise<T[]> => {
+    const rows: T[] = [];
+    const seenRowIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+
+    while (true) {
+        const page = await readPage(cursor);
+        for (const row of page.items) {
+            // Contract rows have IDs, but proxies can forward malformed rows. Skip a
+            // row without a non-empty string ID instead of collapsing every missing
+            // ID into one `undefined` entry or issuing an `/undefined` identified read.
+            const id = (row as { id?: unknown } | null | undefined)?.id;
+            if (typeof id !== 'string' || id.length === 0 || seenRowIds.has(id)) continue;
+            seenRowIds.add(id);
+            rows.push(row);
+        }
+
+        const next = page.nextCursor;
+        if (next === null || next === undefined || next.length === 0) return rows;
+
+        // A repeated cursor cannot make progress. Fail instead of looping forever on
+        // a malformed proxy response; valid exports simply stop at the terminal page.
+        if (seenCursors.has(next)) throw new Error('The raw export cursor did not advance.');
+        seenCursors.add(next);
+        cursor = next;
+    }
+};
+
 export const getRawSession = async (
     sessionId: string,
     turnIds?: readonly string[],
@@ -1227,7 +1270,7 @@ export const getRawSession = async (
     //              conversations this page never opened.
     //   GIVEN    -> exactly those ids (intersected with the roster, so a stale id costs no
     //              request). This is the bounded form the shell uses when it needs ONE
-    //              conversation's bytes without re-reading the roster.
+    //              conversation's bytes without composing every conversation's document.
     //
     // The reason the parameter exists at all: the same composition sat on the LOAD and
     // every viewing path, where 2 identified reads per roster row (50 for a full page)
@@ -1236,32 +1279,61 @@ export const getRawSession = async (
     // reads no transcript, an expanded thread reads its own).
     threadIds?: readonly string[]
 ): Promise<import('../server/protocol').SessionSnapshot> => {
-    const [session, page, roster] = await Promise.all([
+    const [session, turnPageRows, threadPageRows] = await Promise.all([
         getSession(sessionId),
         turnIds === undefined || turnIds.length === 0
-            ? listTurns(sessionId, { limit: 100, order: 'desc' })
+            ? readAllRawExportPages((cursor) =>
+                  listTurns(sessionId, {
+                      limit: 100,
+                      order: 'desc',
+                      include_inactive: true,
+                      ...(cursor === undefined ? {} : { cursor })
+                  })
+              )
             : Promise.resolve(undefined),
         // `./api` is ALREADY a static dependency of this module (see the named import
         // above), so a dynamic `import('./api')` here could never move it into another
         // chunk — Vite warned `[INEFFECTIVE_DYNAMIC_IMPORT]`. Same module, same binding,
         // identical evaluation order: api.ts is fully evaluated when this module is.
-        listThreads(sessionId, { limit: 100 })
+        // R7: the raw roster is an export-specific projection, not the canonical UI roster. The
+        // server includes retained inactive rows only when this flag is explicit; visibleThreadRowsOf
+        // below still removes them from the display projection. Walk every roster page so bounded
+        // transcript targets beyond the first 100 rows are not intersected away.
+        readAllRawExportPages((cursor) =>
+            listThreads(sessionId, {
+                limit: 100,
+                include_inactive: true,
+                ...(cursor === undefined ? {} : { cursor })
+            })
+        )
     ]);
 
-    const rows = page === undefined ? [] : ascRows(page);
-    const ids = turnIds === undefined || turnIds.length === 0 ? rows.map((row) => row.id) : [...new Set(turnIds)];
+    // DESC pages arrive newest-to-oldest page by page. Reverse only after the whole
+    // stream is collected, rather than reversing each page independently, to retain
+    // the canonical ascending order across every page boundary.
+    const ids =
+        turnPageRows === undefined
+            ? [...new Set(turnIds ?? [])].filter((id): id is string => typeof id === 'string' && id.length > 0)
+            : [...turnPageRows].reverse().map((row) => row.id);
 
-    // The documents the export quotes: every roster row when the caller asked for the
+    // The documents the export quotes: every raw roster row when the caller asked for the
     // whole (lossless) document, or exactly the named ids when it asked for a bounded one.
+    // Because this roster used `include_inactive=true`, a bounded request for a retained deleted
+    // thread is no longer intersected away: its identified transcript read is explicitly issued.
     // Concurrent because the documents are independent identified reads, and
     // failure-tolerant — a thread whose document is unreadable keeps its roster row (and
     // the `invalidThreads` marker the roster already states) rather than failing the whole
     // export.
     const wanted = threadIds === undefined ? null : new Set(threadIds);
-    const targets =
-        wanted === null
-            ? roster.items.map((row) => row.id)
-            : roster.items.filter((row) => wanted.has(row.id)).map((row) => row.id);
+    // Keep the transcript fan-out unique even if a proxy repeats a roster row. The
+    // page collector already applies the same first-occurrence rule to the rows.
+    const targets = [
+        ...new Set(
+            wanted === null
+                ? threadPageRows.map((row) => row.id)
+                : threadPageRows.filter((row) => wanted.has(row.id)).map((row) => row.id)
+        )
+    ];
     const [rawTurns, documents] = await Promise.all([
         readRawTurns(sessionId, ids),
         Promise.allSettled(targets.map((threadId) => readTranscript(sessionId, threadId)))
@@ -1302,7 +1374,7 @@ export const getRawSession = async (
         }
     };
 
-    const rosterRows = roster.items.map(threadRowOf);
+    const rosterRows = threadPageRows.map(threadRowOf);
     // The raw export keeps every retained row (including inactive ones and their transcripts),
     // while the compact/visible roster excludes them. The header ledger is retained as well, so
     // sessionThreadsOf can synthesize the deleted placeholder instead of mistaking it for a live row.

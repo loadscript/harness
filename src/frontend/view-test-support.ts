@@ -278,6 +278,18 @@ const rosterOf = (snapshot: SessionSnapshot): SessionThreadView[] | undefined =>
         .filter((thread) => thread.inactive !== true);
 };
 
+// The server's inactive-family join for canonical/raw page doubles. A live row revives a stale
+// durable ledger entry; an inactive row and an orphan ledger id both retain their deletion marker.
+const inactiveThreadIdsOf = (snapshot: SessionSnapshot): Set<string> => {
+    const retained = Array.isArray(snapshot.threads) ? snapshot.threads : [];
+    const liveIds = new Set(retained.filter((thread) => thread.inactive !== true).map((thread) => thread.id));
+
+    return new Set<string>([
+        ...retained.filter((thread) => thread.inactive === true).map((thread) => thread.id),
+        ...(Array.isArray(snapshot.inactiveThreads) ? snapshot.inactiveThreads : []).filter((id) => !liveIds.has(id))
+    ]);
+};
+
 // A complete `SessionView` for a raw snapshot: every recorded turn folded by the server's own
 // `projectTurn`, keyed by turn id. `messages` (the entry agent's transcript) and the raw
 // `turns[].events` are dropped, because the display contract has no place for them.
@@ -2223,7 +2235,13 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
             if (host === undefined) return jsonOf({ error: { message: `Unknown session ${sessionId}` } }, 404);
 
             const compiled = viewOf(host, foldOverridesOf(options));
-            const all = (compiled.turns ?? []).map(wireRowOf);
+            const includeInactive = query.get('include_inactive') === 'true';
+            const inactiveThreadIds = inactiveThreadIdsOf(host);
+            // Canonical turns hide the whole inactive family before paging. Raw export opts back in
+            // without changing the identified turn/event/document routes used to quote the records.
+            const all = (compiled.turns ?? [])
+                .filter((turn) => includeInactive || !inactiveThreadIds.has(turn.threadId ?? ''))
+                .map(wireRowOf);
 
             // `order=desc` answers newest first (the tail a client follows) and
             // `next_cursor` walks OLDER, which is what "load older" is. A page with
@@ -2361,7 +2379,14 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
             const host = await hostEx(decodeURIComponent(threadsMatch[1]));
             if (host === undefined) return jsonOf({ error: { message: 'Unknown session' } }, 404);
 
-            const rows = (host.threadViews ?? host.threads ?? []) as unknown as Record<string, unknown>[];
+            const includeInactive = query.get('include_inactive') === 'true';
+            // Raw export reads the retained raw roster even when the fixture also carries a compact
+            // `threadViews` projection; canonical reads keep preferring that visible projection.
+            const rows = (
+                includeInactive && Array.isArray(host.threads)
+                    ? host.threads
+                    : (host.threadViews ?? host.threads ?? [])
+            ) as unknown as Record<string, unknown>[];
 
             // T48: the raw surface keeps a broken transcript in `invalidThreads`, OUTSIDE the
             // roster; the canonical roster states it ON the row. A thread the fixture calls
@@ -2401,8 +2426,11 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
             ];
 
             // Match the canonical store: retained inactive rows are evidence for the header, not
-            // members of the visible page (and therefore cannot consume a cursor ordinal).
-            const visiblePage = page.filter((row) => (row as Record<string, unknown>).inactive !== true);
+            // members of the visible page (and therefore cannot consume a cursor ordinal). The raw
+            // export alone opts into those retained rows with `include_inactive=true`.
+            const visiblePage = includeInactive
+                ? page
+                : page.filter((row) => (row as Record<string, unknown>).inactive !== true);
             return jsonOf(pageOf(visiblePage.map(threadSummaryOf), host.revision ?? 1));
         }
 
@@ -2549,6 +2577,11 @@ export const withViewRoutes = (inner: StubHandler, options: ViewRouteOptions = {
             if (response === undefined) return undefined;
             const resolved = response instanceof Promise ? await response : response;
             const payload = await readJson(resolved);
+
+            // A refused DELETE is an ErrorBody, not a receipt. Preserve its
+            // server sentence and status so the shell's already-deleted 404 path
+            // can re-read the retained document instead of reporting HTTP 404.
+            if (resolved.status >= 400 || (payload?.error !== undefined && payload.error !== null)) return resolved;
 
             return jsonOf(
                 {
@@ -3942,7 +3975,7 @@ export const installHarnessStream = (options: HarnessStreamOptions = {}): Stream
                                 sequence: 0,
                                 cursor: 'cursor-0',
                                 revisions: [],
-                                publishes: ['turn.upsert', 'display.ops', 'session.updated']
+                                publishes: ['turn.upsert', 'thread.upsert', 'display.ops', 'session.updated']
                             })
                         });
                 }
@@ -3997,7 +4030,7 @@ export const installHarnessStream = (options: HarnessStreamOptions = {}): Stream
                         sequence: 0,
                         cursor: 'cursor-0',
                         revisions: [],
-                        publishes: ['turn.upsert', 'display.ops', 'session.updated']
+                        publishes: ['turn.upsert', 'thread.upsert', 'display.ops', 'session.updated']
                     })
                 });
             }

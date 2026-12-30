@@ -15,10 +15,10 @@
 //
 // `main.ts` boots on import, so (exactly like thread-delete-main.test.ts) the fixture stubs
 // fetch and opens a saved session through the raw routes; `viewAwareFetch` compiles the
-// answers into the display wire. The extra `/events` route the sibling file never needs is
-// here because a RUNNING conversation makes the shell subscribe to its flow.
+// answers into the display wire. The canonical `harness.v1` socket double supplies
+// live frames; the legacy `/events` route remains only as a strict-adapter probe.
 //
-// Run: npx vitest run --config src/frontend/vitest.config.ts thread-stop-main.test.ts
+// Run: yarn vitest run --config src/frontend/vitest.config.ts thread-stop-main.test.ts
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type {
@@ -27,7 +27,8 @@ import type {
     SessionThread,
     SessionTurn
 } from '../server/protocol';
-import { viewAwareFetch } from './view-test-support';
+import { viewAwareFetch, viewOf, summaryOfTurn, wireRowOf } from './view-test-support';
+import type { StreamDouble } from './view-test-support';
 
 const T = 1_700_000_000_000;
 const SESSION_KEY = 'underload-harness-app:session';
@@ -126,67 +127,132 @@ const flush = async (): Promise<void> => {
 };
 
 type Call = { url: string; method: string | undefined };
+type DeferredRowPage = { started: Promise<void>; release: () => void };
 
 // The fixture server. `current` mutates as writes land, so a roster re-read after the stop
-// answers the STOPPED document rather than the one the conversation opened with.
+// answers the STOPPED document rather than the one the conversation opened with. The
+// canonical stream double is installed before `main` is imported, exactly like the real
+// harness.v1 observer; the raw routes remain the source for every composed REST answer.
 type Fixture = {
     calls: Call[];
+    canonical: Call[];
+    stream: StreamDouble;
+    current: SessionSnapshot;
+    holdRowPage: () => DeferredRowPage;
 };
 
-const stubServer = (initial: SessionSnapshot): Fixture => {
+const stubServer = async (initial: SessionSnapshot): Promise<Fixture> => {
     const calls: Call[] = [];
+    const canonical: Call[] = [];
     let current = initial;
+    let holdNextRowPage = false;
+    let rowPageGate: Promise<void> | undefined;
+    let releaseGate: (() => void) | undefined;
+    let markStarted: (() => void) | undefined;
+
+    const holdRowPage = (): DeferredRowPage => {
+        holdNextRowPage = true;
+        const started = new Promise<void>((resolve) => {
+            markStarted = resolve;
+        });
+        rowPageGate = new Promise<void>((resolve) => {
+            releaseGate = resolve;
+        });
+
+        return { started, release: () => releaseGate?.() };
+    };
+
+    const adapted = viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method;
+        calls.push({ url, method });
+
+        if (url === '/api') {
+            return json({
+                rootPath: '/api',
+                presets: [descriptor()],
+                tools: [],
+                defaults,
+                sessions: [current],
+                agents
+            });
+        }
+        if (url === '/api/models') return json({ models: ['m1'] });
+
+        // The per-thread cancel already exists server-side; the Stop control must be
+        // the thing that dials it.
+        if (url === '/api/sessions/s1/threads/thread-a/cancel' && method === 'POST') {
+            current = stopped();
+
+            return json({ cancelled: true });
+        }
+
+        if (url === '/api/sessions/s1/threads/thread-a' && method === 'DELETE') {
+            current = emptyAfterDelete(current);
+
+            return json({ deleted: true, session: current });
+        }
+
+        // Keep the legacy route answerable for strict adapters. The shell's live
+        // sequence below uses the canonical socket, not this empty SSE body.
+        if (url === '/api/sessions/s1/events') {
+            return new Response(new ReadableStream<Uint8Array>(), {
+                status: 200,
+                headers: { 'Content-Type': 'text/event-stream' }
+            });
+        }
+
+        if (url === '/api/sessions/s1' && method === undefined) return json({ session: current });
+        if (url === '/api/sessions' && method === undefined) return json({ sessions: [current] });
+
+        // A steer receipt names the existing row, which makes the shell perform its
+        // bounded row-page re-read. The test holds that response before settlement.
+        if (url === '/api/sessions/s1/tasks' && method === 'POST') {
+            return json({ session: current, turn: current.turns[0] ?? turn(), steered: true }, 202);
+        }
+
+        throw new Error(`unexpected request: ${method ?? 'GET'} ${url}`);
+    }, { root: '/api' });
 
     vi.stubGlobal(
         'fetch',
-        vi.fn(viewAwareFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            const method = init?.method;
-            calls.push({ url, method });
+            canonical.push({ url, method: init?.method });
 
-            if (url === '/api') {
-                return json({
-                    rootPath: '/api',
-                    presets: [descriptor()],
-                    tools: [],
-                    defaults,
-                    sessions: [current],
-                    agents
-                });
-            }
-            if (url === '/api/models') return json({ models: ['m1'] });
-
-            // The per-thread cancel already exists server-side; the Stop control must be
-            // the thing that dials it.
-            if (url === '/api/sessions/s1/threads/thread-a/cancel' && method === 'POST') {
-                current = stopped();
-
-                return json({ cancelled: true });
+            if (holdNextRowPage && url.includes('/sessions/s1/turns?')) {
+                holdNextRowPage = false;
+                // Capture the PRE-SETTLEMENT response first, then hold it until the
+                // test releases it after the live terminal frames have landed.
+                const response = await adapted(input, init);
+                markStarted?.();
+                await rowPageGate;
+                return response;
             }
 
-            if (url === '/api/sessions/s1/threads/thread-a' && method === 'DELETE') {
-                current = emptyAfterDelete(current);
-
-                return json({ deleted: true, session: current });
-            }
-
-            // A running conversation makes the shell subscribe to its flow. An empty, open
-            // stream is enough: every transition in this file comes from the re-read the
-            // mutation performs, not from a pushed frame.
-            if (url === '/api/sessions/s1/events') {
-                return new Response(new ReadableStream<Uint8Array>(), {
-                    status: 200,
-                    headers: { 'Content-Type': 'text/event-stream' }
-                });
-            }
-
-            if (url === '/api/sessions/s1' && method === undefined) return json({ session: current });
-
-            throw new Error(`unexpected request: ${method ?? 'GET'} ${url}`);
-        }, { root: '/api' }))
+            return adapted(input, init);
+        })
     );
 
-    return { calls };
+    const support = await import('./view-test-support');
+    const stream = support.installHarnessStream({
+        sessionId: 's1',
+        snapshot: () => current,
+        record: () => current
+    });
+
+    return {
+        calls,
+        canonical,
+        stream,
+        holdRowPage,
+        get current() {
+            return current;
+        },
+        set current(next: SessionSnapshot) {
+            current = next;
+        }
+    };
 };
 
 const byClass = <K extends keyof HTMLElementTagNameMap>(
@@ -231,7 +297,7 @@ afterEach(() => {
 
 it('shows Stop for a running thread and cancels it with one press and no dialog', async () => {
     localStorage.setItem(SESSION_KEY, 's1');
-    const fixture = stubServer(running());
+    const fixture = await stubServer(running());
 
     await import('./main');
     await flush();
@@ -278,7 +344,7 @@ it('shows Stop for a running thread and cancels it with one press and no dialog'
 
 it('turns the same control back into Delete once the stopped roster lands, and the delete still works', async () => {
     localStorage.setItem(SESSION_KEY, 's1');
-    const fixture = stubServer(running());
+    const fixture = await stubServer(running());
 
     await import('./main');
     await flush();
@@ -322,4 +388,233 @@ it('turns the same control back into Delete once the stopped roster lands, and t
     expect(document.querySelector('.tile')).toBeNull();
     expect(document.querySelector('.dialog')).toBeNull();
     expect(document.querySelector('.composer-target')?.textContent).toBe('New thread (m1)');
+});
+
+const waitForSessionSubscription = async (fixture: Fixture): Promise<void> => {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+        if (fixture.stream.subscriptions.some((entry) => entry.scope === 'session')) return;
+        await flush();
+    }
+    throw new Error('missing session subscription');
+};
+
+const completed = (): SessionSnapshot =>
+    ({
+        ...running(),
+        status: 'idle',
+        updatedAt: T + 100,
+        turns: [turn({ status: 'done', updatedAt: T + 100 })],
+        threads: [thread({ status: 'idle' })]
+    }) as SessionSnapshot;
+
+const preSettlement = (): SessionSnapshot =>
+    ({
+        ...running(),
+        updatedAt: T + 100,
+        turns: [turn({ status: 'queued', startedAt: undefined, updatedAt: T + 100, events: [] })]
+    }) as SessionSnapshot;
+
+const wireTurn = (snapshot: SessionSnapshot, record: SessionTurn): Record<string, unknown> =>
+    wireRowOf(summaryOfTurn(snapshot, record));
+
+const pushCompletedFrames = async (fixture: Fixture): Promise<void> => {
+    const settled = completed();
+    fixture.current = settled;
+    fixture.stream.push({ kind: 'thread.upsert', thread: wireThread(settled, 'idle'), at: T + 100 });
+    await flush();
+    fixture.stream.push({
+        kind: 'turn.upsert',
+        turn: wireTurn(settled, settled.turns[0] as SessionTurn),
+        at: T + 100
+    });
+    await flush();
+    fixture.stream.push({ kind: 'session.updated', session: { id: 's1', status: 'idle', revision: 2 } });
+    await flush();
+};
+
+const wireThread = (snapshot: SessionSnapshot, status: 'idle' | 'running' | 'stopped'): Record<string, unknown> => {
+    const source = snapshot.threads.find((entry) => entry.id === 'thread-a');
+    if (source === undefined) throw new Error('missing thread-a fixture');
+    const messages = Array.isArray(source.messages) ? source.messages : [];
+
+    return {
+        id: source.id,
+        agent: source.agent,
+        origin: source.origin,
+        status,
+        sequence: source.sequence,
+        ...(source.label === undefined ? {} : { label: source.label }),
+        transcript_state: 'ok',
+        message_count: messages.length,
+        has_transcript: messages.length > 0
+    };
+};
+
+it('flips Stop to Delete on the streamed terminal sequence without a reload', async () => {
+    localStorage.setItem(SESSION_KEY, 's1');
+    const fixture = await stubServer(running());
+
+    await import('./main');
+    await flush();
+    await expandOnlyTile();
+    await waitForSessionSubscription(fixture);
+    expect(actionOf().querySelector('.action-label')?.textContent).toBe('Stop');
+
+    // Install the explicit raw transcript authority before settlement. Its raw
+    // running turn must be reconciled by the streamed terminal row, not allowed
+    // to win Stop/Delete protection forever.
+    byClass('.tile-transcript-action .transcript-open', 'button').click();
+    await flush();
+    await flush();
+    expect(document.querySelector('.thread-transcript-json')).not.toBeNull();
+    byClass('.dialog-close', 'button').click();
+    await flush();
+
+    // The receipt triggers the bounded row-page read. Its response is captured
+    // while the server still has a queued row at the SAME updatedAt that the
+    // terminal frame will carry.
+    fixture.current = preSettlement();
+    const deferred = fixture.holdRowPage();
+    const input = byClass('.composer-input', 'textarea');
+    input.value = 'steer while running';
+    byClass('.composer', 'form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    await flush();
+    await flush();
+    await deferred.started;
+    expect(actionOf().querySelector('.action-label')?.textContent).toBe('Stop');
+
+    const rowPageReads = (): Call[] =>
+        fixture.canonical.filter((call) => call.method === undefined && call.url.includes('/sessions/s1/turns?'));
+    const sessionReads = (): Call[] =>
+        fixture.canonical.filter((call) => call.method === undefined && call.url.endsWith('/sessions/s1'));
+    const rowPagesBeforeSettlement = rowPageReads().length;
+    const sessionReadsBeforeSettlement = sessionReads().length;
+
+    // R2's settlement order: idle roster, terminal turn, then idle/empty queue.
+    // The turn op alone must repaint the action bar; no header or GET is needed.
+    fixture.current = completed();
+    fixture.stream.push({
+        kind: 'thread.upsert',
+        thread: wireThread(completed(), 'idle'),
+        at: T + 100
+    });
+    await flush();
+    fixture.stream.push({
+        kind: 'turn.upsert',
+        turn: wireTurn(completed(), completed().turns[0] as SessionTurn),
+        at: T + 100
+    });
+    await flush();
+    expect(actionOf().querySelector('.action-label')?.textContent).toBe('Delete');
+    expect(document.querySelector('.tile')?.getAttribute('data-state')).toBe('done');
+
+    fixture.stream.push({
+        kind: 'session.updated',
+        session: { id: 's1', status: 'idle', revision: 2 }
+    });
+    await flush();
+
+    // Release the deferred pre-settlement row page. It must not regenerate Stop
+    // or issue another document/row-page read.
+    deferred.release();
+    await flush();
+    await flush();
+    expect(actionOf().querySelector('.action-label')?.textContent).toBe('Delete');
+    expect(actionOf().classList.contains('thread-stop')).toBe(false);
+    expect(document.querySelector('.tile')?.getAttribute('data-state')).toBe('done');
+    expect(rowPageReads()).toHaveLength(rowPagesBeforeSettlement);
+    expect(sessionReads()).toHaveLength(sessionReadsBeforeSettlement);
+});
+
+it('drops a late terminal row-page response after the streamed settlement', async () => {
+    localStorage.setItem(SESSION_KEY, 's1');
+    const fixture = await stubServer(running());
+    await import('./main');
+    await flush();
+    await expandOnlyTile();
+    await waitForSessionSubscription(fixture);
+
+    // This response is terminal too, so equal-stamp terminal absorption alone
+    // cannot hide it: without the request generation guard it would replace the
+    // streamed `done` row with `error`.
+    fixture.current = {
+        ...running(),
+        updatedAt: T + 100,
+        turns: [turn({ status: 'error', updatedAt: T + 100, events: [] })]
+    } as SessionSnapshot;
+    const deferred = fixture.holdRowPage();
+    const input = byClass('.composer-input', 'textarea');
+    input.value = 'late steer';
+    byClass('.composer', 'form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    await flush();
+    await flush();
+    await deferred.started;
+
+    await pushCompletedFrames(fixture);
+    expect(document.querySelector('.tile')?.getAttribute('data-state')).toBe('done');
+
+    deferred.release();
+    await flush();
+    await flush();
+    expect(document.querySelector('.tile')?.getAttribute('data-state')).toBe('done');
+    expect(actionOf().querySelector('.action-label')?.textContent).toBe('Delete');
+});
+
+it('keeps the streamed terminal row when a late transcript view read lands', async () => {
+    localStorage.setItem(SESSION_KEY, 's1');
+    const fixture = await stubServer(running());
+    await import('./main');
+    await flush();
+    await expandOnlyTile();
+    await waitForSessionSubscription(fixture);
+
+    fixture.current = preSettlement();
+    // Invalidate the adapter's composed-document memo so this open captures the
+    // pre-settlement queued row rather than the initial running response.
+    (await import('./view-test-support')).bumpFixtureEpoch();
+    const deferred = fixture.holdRowPage();
+    byClass('.tile-transcript-action .transcript-open', 'button').click();
+    await deferred.started;
+
+    await pushCompletedFrames(fixture);
+    deferred.release();
+    await flush();
+    await flush();
+    await flush();
+
+    // The transcript freshness read is a whole-document apply. Its equal-stamp
+    // queued row must lose to the already streamed done row, not repaint Stop.
+    expect(document.querySelector('.tile')?.getAttribute('data-state')).toBe('done');
+    expect(actionOf().querySelector('.action-label')?.textContent).toBe('Delete');
+});
+
+it('recomputes the composer after a stale DELETE removes the terminal row', async () => {
+    localStorage.setItem(SESSION_KEY, 's1');
+    const fixture = await stubServer(running());
+    await import('./main');
+    await flush();
+    await expandOnlyTile();
+    await waitForSessionSubscription(fixture);
+
+    const settled = completed();
+    fixture.current = settled;
+    fixture.stream.push({ kind: 'thread.upsert', thread: wireThread(settled, 'idle'), at: T + 100 });
+    await flush();
+    fixture.stream.push({
+        kind: 'turn.upsert',
+        turn: wireTurn(settled, settled.turns[0] as SessionTurn),
+        at: T + 100
+    });
+    await flush();
+    expect(actionOf().querySelector('.action-label')?.textContent).toBe('Delete');
+
+    const action = byClass('.composer-action', 'button');
+    expect(action.dataset.action).toBe('stop');
+    actionOf().click();
+    await flush();
+    await flush();
+
+    expect(document.querySelector('.tile')).toBeNull();
+    // The deleted thread owned the last live row; no session header frame arrived.
+    expect(action.dataset.action).toBe('none');
 });

@@ -35,7 +35,8 @@ import type {
     DeleteThreadResult,
     SessionSnapshot,
     SessionThread,
-    SessionTurn
+    SessionTurn,
+    SessionView
 } from '../../server/protocol';
 import type { TurnBoard, TurnHandle } from './turns';
 import { createTurnBoard, isLiveThreadStatus, threadDeleteProtectionOf } from './turns';
@@ -704,6 +705,41 @@ describe('stop in flight, and delete after it', () => {
         ]);
         confirmNothing();
     });
+});
+
+it('refreshes a roster-only focus panel when a raw running row is superseded', async () => {
+    const raw = snapshotOf({
+        threads: [threadOf({ id: 'thread-b', label: 'RB', status: 'running', messages: [] })],
+        turns: [turnOf({ id: 'turn-b', index: 0, threadId: 'thread-b', status: 'running', updatedAt: 2 })]
+    });
+    const board = createTurnBoard({
+        stopThread: async () => ({ cancelled: true }),
+        deleteThread: async () => ({ deleted: true, session: raw })
+    });
+    document.body.replaceChildren(board.element);
+    board.bindSession('s1');
+    board.setSessionSnapshot(raw);
+    board.setThreads([entryOf('thread-b', 'RB', 'running')]);
+    expect(board.focusThread('thread-b')).toBe(true);
+
+    const panel = document.querySelector<HTMLElement>('.thread-focus-panel');
+    if (panel === null) throw new Error('missing roster-only focus panel');
+    const button = actionButton(panel, '.thread-delete');
+    expect(labelText(button)).toBe('Stop');
+
+    const compiled = snapshotOf({
+        updatedAt: 3,
+        threads: [threadOf({ id: 'thread-b', label: 'RB', status: 'idle', messages: [] })],
+        turns: [turnOf({ id: 'turn-b', index: 0, threadId: 'thread-b', status: 'done', updatedAt: 2 })]
+    }) as unknown as SessionView;
+    board.setSessionView(compiled);
+    board.setThreads([entryOf('thread-b', 'RB', 'idle')]);
+    await flush();
+
+    // The raw snapshot still has the running event payload; the accepted compiled
+    // row is the lifecycle authority and must repaint this panel without a reload.
+    expect(labelText(button)).toBe('Delete');
+    expect(button.classList.contains('thread-stop')).toBe(false);
 });
 
 describe('the live-work rule itself', () => {

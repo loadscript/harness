@@ -1185,11 +1185,6 @@ export interface HarnessCard {
      */
     builtin: boolean;
     /**
-     * Whether this deployment requires the harness and refuses its deletion. This is independent of
-     * `builtin`: required custom manifest descriptors also carry `builtin: false`.
-     */
-    required: boolean;
-    /**
      * The `definition`-family counter keyed by this harness NAME, so cards do count separately (this is not the
      * host-wide `harnesses` counter the collection page reports). A shipped entry nothing has mutated in this
      * process reads 0; a created entry reads 1, because its POST counts as its first mutation; and every

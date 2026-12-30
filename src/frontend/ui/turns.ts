@@ -191,7 +191,7 @@ import type {
     TurnStepDetail,
     TurnSummary
 } from '../../shared/turn-display';
-import { displayOf as displayOfView, isNewerSummary, sectionsOf, summariesOf } from '../view-state';
+import { displayOf as displayOfView, mergeSummary, sectionsOf, summariesOf } from '../view-state';
 import { stepDetailPayloadOf } from '../view-detail';
 // T11 (R7/R8): the ONE context bar. The model/geometry lives in ../view-context.ts (pure),
 // the surface in ./context-bar.ts (canvas or lightweight buttons), and the click-time
@@ -314,9 +314,12 @@ import type { ReasoningCard, ToolCallCard, ToolState } from './tools';
 // belongs to, while `AgentBlockDescriptor.threadId` names one invocation. The two
 // must never be joined — see ui/threads.ts for both contracts.
 import {
+    deletedThreadIdsOf,
     invalidThreadsOf,
+    liveThreadIdsOf,
     revivedThreadIdsOf,
     rosterDeletionsOf,
+    sessionThreadsOf,
     threadIdentityOf,
     threadLabelOf,
     threadNameOf,
@@ -426,6 +429,10 @@ export type TurnHandle = {
     // frames are not written back here, so the shell snapshot remains the richer
     // source whenever it exists.
     source: () => SessionTurn | undefined;
+    // The merged compact row when the tile is display-wire driven. Optional for
+    // compatibility with raw-only embedders and test doubles; protection reads
+    // prefer it so an old raw event payload cannot outrank a streamed row.
+    summaryRow?: () => TurnSummary | undefined;
     // R-UI-1 (C2): the recorded order of this exchange inside its conversation
     // (`TurnSummary.index`, which the compact row and the raw record both carry). The
     // board's retirement rule names the NEWEST exchange from this figure, never from
@@ -2924,17 +2931,52 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     };
 
     // The rows this board currently knows, for delete protection AND for the Resume gate.
-    // Preference order is "most authoritative AND most recent": a raw read wins, the applied view
-    // comes next, and the tiles' own merged records are the last resort (an embedder that
-    // only calls `setThreads`). Widened to `ThreadResumeRow` (an `index` alongside the status)
-    // because the Resume gate needs the NEWEST row of one conversation, not merely any row.
-    const transcriptTurnsNow = (): readonly ThreadResumeRow[] =>
-        sessionSnapshot?.turns ??
-        (sessionView === undefined ? undefined : summariesOf(sessionView)) ??
-        turns
-            .map((turn) => turn.source())
-            .filter((turn): turn is SessionTurn => turn !== undefined) ??
-        [];
+    // Merge every available source by turn id instead of letting a raw export permanently
+    // win: a streamed terminal row must be able to replace its stale raw/running twin.
+    // `mergeSummary` supplies the same monotonic and equal-stamp terminal precedence used
+    // by the shell, while the raw snapshot remains untouched for lossless transcript export.
+    // Widened to `ThreadResumeRow` (an `index` alongside the status) because the Resume
+    // gate needs the NEWEST row of one conversation, not merely any row.
+    const transcriptTurnsNow = (): readonly ThreadResumeRow[] => {
+        const rawTurns = sessionSnapshot?.turns;
+        const compiledTurns =
+            sessionView === undefined ? undefined : (summariesOf(sessionView) as unknown as ThreadResumeRow[]);
+        const tileTurns = turns
+            .map((turn) => (turn.summaryRow?.() ?? turn.source()) as TurnSummary | undefined)
+            .filter((turn): turn is TurnSummary => turn !== undefined) as unknown as ThreadResumeRow[];
+
+        // Preserve the raw-only Resume contract: an explicit raw snapshot is the
+        // authority when no compiled document exists (including error -> running
+        // resumes at the same row timestamp). Once a compiled document exists, it
+        // is merged with the raw snapshot so a streamed terminal row can supersede
+        // a stale raw running row without changing lossless export data.
+        if (rawTurns !== undefined && compiledTurns === undefined) return rawTurns;
+
+        const merged = new Map<string, ThreadResumeRow>();
+        const sources: readonly (readonly ThreadResumeRow[] | undefined)[] =
+            rawTurns !== undefined && compiledTurns !== undefined
+                ? [rawTurns, compiledTurns]
+                : [compiledTurns, tileTurns];
+
+        for (const source of sources) {
+            if (source === undefined) continue;
+            for (const row of source) {
+                const id = (row as unknown as { id: string }).id;
+                const known = merged.get(id);
+                merged.set(
+                    id,
+                    known === undefined
+                        ? row
+                        : (mergeSummary(
+                              known as unknown as TurnSummary,
+                              row as unknown as TurnSummary
+                          ) as unknown as ThreadResumeRow)
+                );
+            }
+        }
+
+        return [...merged.values()];
+    };
 
     // Delete protection is recomputed from the freshest roster/turns the board
     // holds. A missing roster entry is deletable only when turn records prove an
@@ -3698,6 +3740,23 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // wrapper). A distinct sibling thread still gets its own card (R3).
     const conversationHosts = new Map<string, HTMLElement>();
 
+    // A soft-deleted thread can own a ROOT turn as well as delegated `.thread-row`
+    // cards. Hide the actual top-level host too; hiding only the delegated row left
+    // the root card visible after a cold reload. The host stays in the projection so
+    // a live roster row can revive the very same card without rebuilding its data.
+    const syncConversationHostVisibility = (): void => {
+        for (const [threadId, host] of conversationHosts) {
+            const deleted = isConversationDeleted(threadId);
+            host.hidden = deleted;
+            if (deleted) {
+                host.dataset.deleted = 'true';
+                host.classList.remove('is-expanded');
+            } else {
+                delete host.dataset.deleted;
+            }
+        }
+    };
+
     const conversationHost = (threadId: string): HTMLElement => {
         const existing = conversationHosts.get(threadId);
         if (existing !== undefined) return existing;
@@ -3706,6 +3765,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // transparent grouping wrapper: it carries the frame and the identity tone.
         const host = el('section', 'conversation');
         host.dataset.threadId = threadId;
+        host.hidden = isConversationDeleted(threadId);
+        if (host.hidden) host.dataset.deleted = 'true';
         conversationHosts.set(threadId, host);
         return host;
     };
@@ -4121,6 +4182,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // in recorded turn order, then legacy standalone rows, then notices. The focus
     // panel stays first because it is prepended and never moved by this pass.
     const reorderBoard = (): void => {
+        // Re-apply the root-card verdict on every reconcile/repaint, not only when
+        // a roster frame arrives; late ops and a second hydration must not unhide it.
+        syncConversationHostVisibility();
         const seen = new Set<HTMLElement>();
         const containers: HTMLElement[] = [];
         // Set when a card gained, lost or replaced its head exchange.
@@ -4429,10 +4493,12 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
         for (const row of element.querySelectorAll<HTMLElement>('.thread-row.is-expanded[data-persistent-thread]')) {
             const id = row.dataset.persistentThread;
-            if (id !== undefined && id.length > 0) ids.add(id);
+            if (id !== undefined && id.length > 0 && !isConversationDeleted(id)) ids.add(id);
         }
 
-        if (focusedThreadId !== undefined && focusedThreadId.length > 0) ids.add(focusedThreadId);
+        if (focusedThreadId !== undefined && focusedThreadId.length > 0 && !isConversationDeleted(focusedThreadId)) {
+            ids.add(focusedThreadId);
+        }
 
         return [...ids].sort();
     };
@@ -4680,6 +4746,12 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     };
 
     const showFocusPanel = (entry: SessionThreadEntry): void => {
+        if (entry.deleted === true || isConversationDeleted(entry.id)) {
+            // A deleted roster-only entry never gets a focus panel, including a
+            // late transcript arrival that tries to repaint the old one.
+            hideFocusPanel();
+            return;
+        }
         hideFocusPanel();
 
         const name = threadNameOf(entry);
@@ -4885,6 +4957,15 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // may move the reader's viewport. Every background caller (hydrate/reconcile/`begin`/
     // a repaint) leaves it off, exactly as before.
     const expand = (turn: TurnHandle, scroll = false): void => {
+        const focusThreadId = turn.threadId();
+        if (focusThreadId !== undefined && isConversationDeleted(focusThreadId)) {
+            // A retained row can be addressed by a late frame, but a deleted
+            // conversation cannot become the composer's focus again.
+            dropFocusState();
+            notifyFocus();
+            return;
+        }
+
         // Open exactly ONE persistent conversation: a tile and a roster-only panel
         // never coexist, and focusing a tile ends any child-conversation focus.
         hideFocusPanel();
@@ -4955,6 +5036,16 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // revealed itself, which is why clicking an entry of a multi-exchange conversation
     // left the viewport somewhere else.
     const focusThread = (threadId: string, scroll = false): boolean => {
+        if (isConversationDeleted(threadId)) {
+            if (focusedThreadId === threadId) {
+                dropFocusState();
+                notifyFocus();
+            } else if (focusPanel?.dataset.threadId === threadId) {
+                hideFocusPanel();
+            }
+            return false;
+        }
+
         // 1. A turn of this conversation: the normal case, including a child thread
         //    that was continued (the continuation creates a host turn with its id).
         for (let position = turns.length - 1; position >= 0; position -= 1) {
@@ -5023,9 +5114,10 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         initialAttachments: readonly HarnessAttachment[] = [],
         initialThreadId?: string,
         initialLabelSeed?: Record<string, number>,
-        initialPromptIsPreview = false
+        initialPromptIsPreview = false,
+        admit = true
     ): TurnHandle => {
-        empty?.remove();
+        if (admit) empty?.remove();
 
         const id = `turn-${++nextId}`;
 
@@ -12979,22 +13071,22 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             // tally, and `queued`, so the state never advances. A stamped row for the same
             // id always replaces an optimistic one; an optimistic row still beats nothing,
             // which is what a receipt is for.
-            const knownOptimistic =
-                (compiledSummary as (TurnSummary & { optimistic?: boolean }) | undefined)?.optimistic === true;
-
-            // T47 (the other direction, mirroring `view-state.ts upsertSummary` above): the
-            // RECEIPT row is the one arriving here on a submit ack, and it is stamped with the
-            // local `accepted_at`. A placeholder never outranks a statement — when the tile has
-            // ALREADY painted a stamped row for this turn, this ack is the late answer and the
-            // tile must keep what it painted (a `queued` receipt repainting a `streaming` row
-            // put the state pill back to sleep and dropped the tally). With nothing stamped yet
-            // the receipt still paints, which is the whole point of painting before the ack.
+            // Use the document's exact merge decision here. In particular, a late
+            // queued/running row at a terminal row's equal `updatedAt` is rejected,
+            // while a running row accepts a terminal row at that same stamp.
+            const merged = mergeSummary(compiledSummary, summary);
             const incomingOptimistic = (summary as TurnSummary & { optimistic?: boolean }).optimistic === true;
-            const holdsStampedRow = compiledSummary !== undefined && !knownOptimistic;
 
-            if (holdsStampedRow && (incomingOptimistic || isNewerSummary(compiledSummary, summary))) return;
+            if (compiledSummary !== undefined && merged === compiledSummary) {
+                // A rejected duplicate is still a paint signal: the accepted row may
+                // have just settled the thread, so refresh every visible Stop/Delete
+                // surface even though this tile keeps its existing row.
+                syncTranscriptAction();
+                refreshActionBars();
+                return;
+            }
 
-            compiledSummary = summary;
+            compiledSummary = merged;
 
             // A summary from the internal projector can carry the verbatim prompt; a
             // row projected from the WIRE carries `promptPreview` and is marked. Take
@@ -13963,6 +14055,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
             merge,
             applied: () => appliedCount,
             source: () => sourceTurn,
+            summaryRow: () => compiledSummary ?? (sourceTurn as unknown as TurnSummary | undefined),
             // R-UI-1 (C2): the authoritative record first, then the compact row this
             // tile was last painted from. Both are server-minted `index` figures; a tile
             // that has neither (an optimistic submit) reports undefined and the board
@@ -13998,15 +14091,17 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         };
 
         notifySteerChange = renderCrossSteers;
-        turns.push(turn);
-        // The card lives inside its row; the row is what the board groups, removes
-        // and reorders, and it mirrors the tile state.
-        placedTurn = turn;
-        placeTurn(turn);
-        // A queued tile paints no clock (nothing is running yet). `bind()` and
-        // `setState('streaming')` start it from the server's start stamp, so a
-        // task that waited in the queue is never charged for the wait.
-        paintElapsed();
+        if (admit) {
+            turns.push(turn);
+            // The card lives inside its row; the row is what the board groups, removes
+            // and reorders, and it mirrors the tile state.
+            placedTurn = turn;
+            placeTurn(turn);
+            // A queued tile paints no clock (nothing is running yet). `bind()` and
+            // `setState('streaming')` start it from the server's start stamp, so a
+            // task that waited in the queue is never charged for the wait.
+            paintElapsed();
+        }
         // NO auto-expansion here (S1). `create` is shared by the optimistic submit
         // (which expands explicitly in `begin`), by snapshot adoption and by the
         // observer's `upsert`; adopting a turn — another tab's, a queued sibling's,
@@ -14205,8 +14300,14 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         const hadTurns = turns.length > 0;
         const seen = new Set<string>();
         const ordered: TurnHandle[] = [];
+        const visibleSources = sources.filter((source) => {
+            const threadId = turnThreadIdOf(source);
+            // Filter the display projection only. Raw snapshots retain the source
+            // record for export; an unknown thread id is the orphan/legacy case.
+            return threadId === undefined || !isConversationDeleted(threadId);
+        });
 
-        for (const source of sources) {
+        for (const source of visibleSources) {
             // A snapshot that names one id twice is a src/server/reconnect artefact:
             // the first record wins and the repeat must not add a second row.
             if (seen.has(source.id)) continue;
@@ -14336,9 +14437,12 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // adoption (S1's no-steal rule concerns ADOPTION, not an explicit rebuild).
         clear();
 
-        const handles = sources.map((source) =>
-            adopt(source, options.model, options.labelSeeds?.[source.id])
-        );
+        const handles = sources
+            .filter((source) => {
+                const threadId = turnThreadIdOf(source);
+                return threadId === undefined || !isConversationDeleted(threadId);
+            })
+            .map((source) => adopt(source, options.model, options.labelSeeds?.[source.id]));
 
         // A child conversation may be listed before its owner; settle ownership
         // grouping only after every adopted tile knows its thread id. The durable
@@ -14392,9 +14496,17 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // Build one tile from the compact row + its tree.
     const adoptView = (
         summary: TurnSummary,
-        display: TurnDisplay | undefined
+        display: TurnDisplay | undefined,
+        admit = true
     ): TurnHandle => {
-        const handle = create(summary.prompt, [], summary.threadId, undefined, promptIsPreviewOf(summary));
+        const handle = create(
+            summary.prompt,
+            [],
+            summary.threadId,
+            undefined,
+            promptIsPreviewOf(summary),
+            admit
+        );
         handle.setSummary(summary);
         handle.renderDisplay(display ?? emptyDisplay(summary.id));
 
@@ -14411,6 +14523,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         view: SessionView,
         options: HydrateOptions = {}
     ): TurnHandle[] => {
+        // The view carries the deletion ledger even before `setThreads` installs the
+        // roster. Seed it now so a cold/second reconcile cannot paint a root card.
+        syncDeletedThreadsFromView(view);
         const keepHandle = expandedTurn;
         const keepFocus = focusedThreadId;
         const keepId = options.keep ?? keepHandle?.id();
@@ -14418,7 +14533,12 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         const seen = new Set<string>();
         const ordered: TurnHandle[] = [];
 
-        for (const summary of summariesOf(view)) {
+        const visibleSummaries = summariesOf(view).filter((summary) => {
+            const threadId = turnThreadIdOf(summary);
+            return threadId === undefined || !isConversationDeleted(threadId);
+        });
+
+        for (const summary of visibleSummaries) {
             // A duplicate id in one document is the same reconnect artefact the raw
             // path guards: the first row wins, and a repeat never adds a second one.
             if (seen.has(summary.id)) continue;
@@ -14522,13 +14642,17 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         view: SessionView,
         options: HydrateOptions = {}
     ): TurnHandle[] => {
+        syncDeletedThreadsFromView(view);
         const keepId = options.keep ?? expandedTurn?.id();
 
         clear();
 
-        const handles = summariesOf(view).map((summary) =>
-            adoptView(summary, displayOfView(view, summary.id))
-        );
+        const handles = summariesOf(view)
+            .filter((summary) => {
+                const threadId = turnThreadIdOf(summary);
+                return threadId === undefined || !isConversationDeleted(threadId);
+            })
+            .map((summary) => adoptView(summary, displayOfView(view, summary.id)));
 
         placeAllTurns();
         renderCrossSteers();
@@ -14563,24 +14687,33 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         summary: TurnSummary,
         view: SessionView | undefined
     ): TurnHandle => {
+        if (view !== undefined) syncDeletedThreadsFromView(view);
+        const threadId = turnThreadIdOf(summary);
+        const deleted = threadId !== undefined && isConversationDeleted(threadId);
         const display = view === undefined ? undefined : displayOfView(view, summary.id);
         const existing = find(summary.id);
         if (existing !== undefined) {
             existing.setSummary(summary);
             if (display !== undefined) existing.syncDisplay(display);
+            if (deleted) syncConversationHostVisibility();
 
             return existing;
         }
 
-        const claimed = claim(summary.prompt);
-        if (claimed !== undefined) {
-            claimed.setSummary(summary);
-            if (display !== undefined) claimed.syncDisplay(display);
+        // A deleted upsert may return a detached handle to preserve the board's
+        // existing API, but `admit=false` keeps it out of `turns` and off the DOM.
+        // It therefore cannot recreate a card even when no tile was held before.
+        if (!deleted) {
+            const claimed = claim(summary.prompt);
+            if (claimed !== undefined) {
+                claimed.setSummary(summary);
+                if (display !== undefined) claimed.syncDisplay(display);
 
-            return claimed;
+                return claimed;
+            }
         }
 
-        return adoptView(summary, display);
+        return adoptView(summary, display, !deleted);
     };
 
     // Route one ops frame to its tile by EXPLICIT turn id. False means this board
@@ -14592,7 +14725,16 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         ops: readonly TurnDisplayOp[],
         view?: SessionView
     ): boolean => {
+        if (view !== undefined) syncDeletedThreadsFromView(view);
         let handle = find(turnId);
+        const opened = ops.find((op) => op.op === 'turn');
+        const threadId =
+            opened?.op === 'turn' ? (turnThreadIdOf(opened.summary) ?? handle?.threadId()) : handle?.threadId();
+        if (threadId !== undefined && isConversationDeleted(threadId)) {
+            // Do not let a late row/flow frame repaint or recreate a deleted host.
+            if (handle !== undefined) syncConversationHostVisibility();
+            return false;
+        }
 
         // A `{ op: 'turn' }` upsert IS the row's own record — "a client has exactly one place to
         // patch a row" (protocol.ts:691) — so the frame that opens a turn CREATES the tile, which
@@ -14600,7 +14742,6 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // run, before the first harness event"). A frame whose ops name a turn this board has no
         // row for, with no upsert, still proves nothing about ordering and stays unapplied.
         if (handle === undefined) {
-            const opened = ops.find((op) => op.op === 'turn');
             if (opened === undefined || opened.op !== 'turn') return false;
             handle = upsertView(opened.summary, view);
         }
@@ -14611,6 +14752,7 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         // session-wide code rule is re-derived here too — otherwise a tile whose card appeared
         // (or was removed) by a frame would keep the marks its last full projection left.
         syncCompiledThreadRepeats();
+        syncConversationHostVisibility();
 
         return true;
     };
@@ -14779,6 +14921,25 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         if (roster.length > 0) rosterIsBaseline = false;
     };
 
+    // A whole view can arrive before the shell installs its roster (the normal
+    // applyView order is reconcile first, roster second). Seed the same durable
+    // verdict here so the first root-card paint is already hidden. This deliberately
+    // does not run the roster-removal diff: a metadata-only document has no roster
+    // key and must not manufacture removals. `setThreads` remains the removal join.
+    const syncDeletedThreadsFromView = (view: SessionView): void => {
+        if (ledgerSession !== boundSession) {
+            ledgerSession = boundSession;
+            deletedThreads.clear();
+            rosterIsBaseline = true;
+        }
+
+        for (const id of deletedThreadIdsOf(sessionThreadsOf(view))) deletedThreads.add(id);
+        // Only an actual roster row is revival evidence. Invalid-transcript partials
+        // and synthesized retired placeholders are not live rows.
+        for (const id of liveThreadIdsOf(view)) deletedThreads.delete(id);
+        syncConversationHostVisibility();
+    };
+
     const setThreads = (entries: readonly SessionThreadEntry[]): void => {
         // T3: the compact roster carries no transcript messages (./threads.ts:89-104), so a
         // row that arrived without them keeps the document THIS board was given for that
@@ -14789,6 +14950,8 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
 
         roster = [...entries].map(withStoredTranscript);
         syncDeletedThreads(previousRoster);
+        syncConversationHostVisibility();
+        if (focusPanel !== undefined && isConversationDeleted(focusPanel.dataset.threadId)) hideFocusPanel();
 
         // R7 snapshot semantics: an open transcript is a snapshot of the latest
         // applied authority. Every snapshot frame already calls this method, so
@@ -14820,6 +14983,13 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
         if (focusedThreadId === undefined) return;
 
         const entry = roster.find((candidate) => candidate.id === focusedThreadId);
+        if (isConversationDeleted(focusedThreadId) || entry?.deleted === true) {
+            // A retired placeholder is not a focusable conversation. Drop both the
+            // composer target and the roster-only panel instead of repainting it.
+            dropFocusState();
+            notifyFocus();
+            return;
+        }
         if (entry === undefined && !threadKnown(focusedThreadId)) {
             dropFocusState();
             notifyFocus();
@@ -14858,7 +15028,9 @@ export const createTurnBoard = (options: TurnBoardOptions = {}): TurnBoard => {
     // quotes recorded events. An open transcript dialog refreshes from the newest
     // source, so a drain frame keeps it current without ever pulling events.
     const setSessionView = (view: SessionView | undefined): void => {
+        if (view !== undefined) syncDeletedThreadsFromView(view);
         sessionView = view;
+        syncConversationHostVisibility();
 
         // The transcript document needs events; only a raw read can serve it, so the
         // dialog is refreshed from whichever authority exists (raw first, compiled

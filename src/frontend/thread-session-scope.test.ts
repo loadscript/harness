@@ -572,3 +572,109 @@ it('does not restore a # chip whose target was deleted while the submit was in f
         }
     ]);
 });
+
+it('guards late turn upserts with the inactive ledger and revives only from a live row', async () => {
+    localStorage.setItem(SESSION_KEY, 's2');
+    const deleted = {
+        ...snapshot({
+            id: 's2',
+            status: 'running',
+            updatedAt: 10,
+            turns: [turn({ id: 'turn-1', threadId: 'thread-1' })],
+            threads: []
+        }),
+        inactiveThreads: ['thread-1']
+    } as SessionSnapshot;
+    const stub = await stubServer([deleted]);
+    await mount();
+
+    // The retained turn is present on the wire but has no root card.
+    expect(conversations()).toEqual([]);
+    expect(tiles()).toEqual([]);
+
+    // A late streamed row for the same deleted thread must not re-admit either
+    // the store row or a new card while no live roster row has revived it.
+    stub.emit('s2', {
+        type: 'turn',
+        turn: turn({ id: 'turn-2', index: 1, threadId: 'thread-1', status: 'running' })
+    });
+    await flush(2);
+    expect(conversations()).toEqual([]);
+    expect(tiles()).toEqual([]);
+
+    // The roster's live row is the explicit revival signal. It arrives before
+    // the snapshot bridge republishes the retained turn rows.
+    stub.stream?.push({
+        kind: 'thread.upsert',
+        thread: {
+            id: 'thread-1',
+            agent: 'instruct',
+            origin: 'host',
+            status: 'running',
+            sequence: 1,
+            transcript_state: 'ok',
+            message_count: 2,
+            has_transcript: true
+        },
+        at: Date.now(),
+        cursor: 'revival-cursor'
+    });
+    stub.emit('s2', {
+        type: 'snapshot',
+        session: {
+            ...deleted,
+            updatedAt: 11,
+            turns: [
+                turn({ id: 'turn-1', threadId: 'thread-1' }),
+                turn({ id: 'turn-2', index: 1, threadId: 'thread-1', status: 'running' })
+            ],
+            threads: [
+                { id: 'thread-1', agent: 'instruct', origin: 'host', status: 'running', sequence: 1 }
+            ]
+        } as SessionSnapshot
+    });
+    await flush(5);
+    expect(conversations()).toEqual(['thread-1']);
+    expect(tiles().map((tile) => tile.dataset.turnId)).toEqual(['turn-1', 'turn-2']);
+});
+
+it('retires retained turns when a non-empty legacy roster removes their thread', async () => {
+    localStorage.setItem(SESSION_KEY, 's2');
+    const initial = snapshot({
+        id: 's2',
+        status: 'running',
+        updatedAt: 10,
+        turns: [
+            turn({ id: 'turn-1', threadId: 'thread-1', status: 'running' }),
+            turn({ id: 'turn-2', index: 1, threadId: 'thread-2', status: 'done' })
+        ],
+        threads: [
+            { id: 'thread-1', agent: 'instruct', origin: 'host', status: 'running', sequence: 1 },
+            { id: 'thread-2', agent: 'instruct', origin: 'host', status: 'idle', sequence: 2 }
+        ]
+    });
+    const stub = await stubServer([initial]);
+    await mount();
+    expect(tiles().map((tile) => tile.dataset.turnId)).toEqual(['turn-1', 'turn-2']);
+
+    stub.emit('s2', {
+        type: 'snapshot',
+        session: snapshot({
+            id: 's2',
+            status: 'idle',
+            updatedAt: 11,
+            turns: [
+                turn({ id: 'turn-1', threadId: 'thread-1', status: 'running' }),
+                turn({ id: 'turn-2', index: 1, threadId: 'thread-2', status: 'done' })
+            ],
+            // A surviving row makes the removal authoritative without an inactive ledger.
+            threads: [{ id: 'thread-2', agent: 'instruct', origin: 'host', status: 'idle', sequence: 2 }]
+        })
+    });
+    await flush(4);
+
+    const deletedHost = document.querySelector<HTMLElement>('.conversation[data-thread-id="thread-1"]');
+    expect(deletedHost).toBeNull();
+    expect(byClass('.composer-action', 'button').dataset.action).toBe('none');
+    expect(tiles().map((tile) => tile.dataset.turnId)).toEqual(['turn-2']);
+});

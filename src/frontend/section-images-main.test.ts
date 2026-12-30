@@ -705,7 +705,7 @@ it('publishes independent thread transcripts without invalidating each other', a
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (failRaw && url === '/v1/harness/sessions/s1/threads?limit=100') {
+            if (failRaw && url === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
                 rawFailures += 1;
                 return json({ error: { message: 'raw composition failed' } }, 500);
             }
@@ -921,7 +921,7 @@ it('recovers from unreadable to readable through loader and raw publication', as
     vi.stubGlobal(
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-            if (failRaw && String(input) === '/v1/harness/sessions/s1/threads?limit=100') {
+            if (failRaw && String(input) === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
                 return json({ error: { message: 'raw composition failed' } }, 500);
             }
             return canonicalFetch(input, init);
@@ -996,7 +996,7 @@ it('publishes a valid loader after raw composition fails after token assignment'
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (failRaw && url === '/v1/harness/sessions/s1/threads?limit=100') {
+            if (failRaw && url === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
                 return json({ error: { message: 'raw composition failed' } }, 500);
             }
             const document = url.match(/^\/v1\/harness\/sessions\/s1\/threads\/thread-1\/transcript\/document$/);
@@ -1107,7 +1107,7 @@ it('keeps the newer raw payload when a newer loader fails and an older raw compl
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100') {
+            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
                 return new Promise<Response>((resolve, reject) => {
                     rawRequests.push({ input, init, resolve, reject });
                 });
@@ -1290,7 +1290,7 @@ it('does not let a stale raw watermark suppress a valid loader', async () => {
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100') {
+            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
                 return new Promise<Response>((resolve, reject) => {
                     rawRequests.push({ input, init, resolve, reject });
                 });
@@ -1427,7 +1427,7 @@ it('retains the published image when only the raw document read fails', async ()
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100') {
+            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
                 return new Promise<Response>((resolve) => {
                     rawRequests.push({ input, init, resolve });
                 });
@@ -1713,7 +1713,7 @@ it('keeps mixed raw document success and failure independent per thread', async 
         'fetch',
         vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100') {
+            if (holdRaw && url === '/v1/harness/sessions/s1/threads?limit=100&include_inactive=true') {
                 return new Promise<Response>((resolve) => {
                     rawRequests.push({ input, init, resolve });
                 });

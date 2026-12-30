@@ -712,6 +712,23 @@ describe('reconciling a reconnect', () => {
         expect(tile.element.dataset.state).toBe('done');
         expect(tile.element.querySelector('.tile-status-text')?.textContent).toBe('done');
     });
+
+    it('keeps a terminal tile when a queued row arrives at the same timestamp', () => {
+        const document = documentOf([summary()], { t1: [rootSection()] });
+        const { board } = mount();
+        const tile = board.upsertView(summary(), document);
+        const done = summary({ status: 'done', state: 'done', detail: 'm1', updatedAt: T });
+        const queued = summary({ status: 'queued', state: 'queued', updatedAt: T });
+
+        frame(board, document, 't1', [{ op: 'turn', turnId: 't1', summary: done }]);
+        expect(tile.element.dataset.state).toBe('done');
+        expect(tile.element.querySelector('.tile-status-text')?.textContent).toBe('done');
+
+        // The rejected duplicate still leaves the accepted terminal row painted.
+        frame(board, document, 't1', [{ op: 'turn', turnId: 't1', summary: queued }]);
+        expect(tile.element.dataset.state).toBe('done');
+        expect(tile.element.querySelector('.tile-status-text')?.textContent).toBe('done');
+    });
 });
 
 // ---------------------------------------------------------------------------

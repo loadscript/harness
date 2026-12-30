@@ -769,11 +769,27 @@ export const applyOpsToDisplay = (
     for (const op of ops) void applyOpToDisplay(display, turnId, op, pending);
 };
 
+// The terminal row statuses are the complete lifecycle vocabulary shared by the
+// raw and display contracts. `queued` and `running` are live, not terminal.
+export const isTerminalTurnStatus = (status: unknown): boolean =>
+    status === 'done' || status === 'error' || status === 'cancelled';
+
+// Two rows can carry the same server millisecond when a settlement and its final
+// row projection are published together. Terminal state must absorb a late live
+// row at that stamp; otherwise a queued/running response can paint Stop again.
+const equalSummaryStamp = (known: TurnSummary, incoming: TurnSummary): boolean =>
+    typeof known.updatedAt === 'number' &&
+    Number.isFinite(known.updatedAt) &&
+    typeof incoming.updatedAt === 'number' &&
+    Number.isFinite(incoming.updatedAt) &&
+    known.updatedAt === incoming.updatedAt;
+
 // Resolve one row against the row already held by a document or record cache.
 // The result is the row that should win: stamped rows are monotonic by `updatedAt`,
-// equal stamps still apply, and an optimistic receipt never outranks a stamped row.
-// Keeping this decision beside `upsertSummary` lets the shell's separate record
-// cache use exactly the same ordering rule as the document it mirrors.
+// equal stamps still apply except when a terminal row must absorb a late live row,
+// and an optimistic receipt never outranks a stamped row. Keeping this decision
+// beside `upsertSummary` lets the shell's separate record cache use exactly the
+// same ordering rule as the document it mirrors.
 //
 // T47: a submit receipt is stamped with the LOCAL clock (`accepted_at`), so it can
 // outrank a server row numerically without being authoritative. A stamped row for
@@ -785,6 +801,17 @@ export const mergeSummary = (known: TurnSummary | undefined, incoming: TurnSumma
 
     if (known !== undefined) {
         if (incomingOptimistic && !knownOptimistic) return known;
+        // A late queued/running row at the settlement's own timestamp is stale
+        // evidence, not a new attempt. The reverse direction still accepts a
+        // terminal row at the same stamp (running -> done/error/cancelled).
+        if (
+            !knownOptimistic &&
+            isTerminalTurnStatus(known.status) &&
+            !isTerminalTurnStatus(incoming.status) &&
+            equalSummaryStamp(known, incoming)
+        ) {
+            return known;
+        }
         if (!knownOptimistic && isNewerSummary(known, incoming)) return known;
     }
 
@@ -799,8 +826,8 @@ export const mergeSummary = (known: TurnSummary | undefined, incoming: TurnSumma
 // a late answer — the 202 body of a submit captured before the observer delivered a
 // newer revision — and it is authoritative for NOTHING. Applying it would regress the
 // tile (a `queued` row painted over a `streaming` one), so it is dropped. An EQUAL
-// stamp still applies: the server bumps `updatedAt` on every state change, so equal is
-// the same moment, not an older one.
+// stamp still applies except for terminal absorption: a late live row cannot overwrite
+// a done/error/cancelled row published at the same server millisecond.
 //
 // T44 (live merge semantics): that comparison must NOT run against a row this client
 // painted from a submit receipt (`view-api.ts rowFromReceipt`, flagged `optimistic: true`
@@ -821,8 +848,9 @@ export const upsertSummary = (view: SessionView | SessionViewSummary, summary: T
     const incoming = summary as TurnSummary & { optimistic?: boolean };
     const merged = mergeSummary(known, incoming);
 
-    // A known row wins when the incoming row is stale or optimistic. Equal stamps
-    // produce a different incoming object and therefore still replace the old row.
+    // A known row wins when the incoming row is stale, optimistic, or a late live
+    // row at a terminal row's equal stamp. Accepted merges (including running ->
+    // terminal at the same stamp) continue to replace the old row in place.
     if (merged === known) return;
 
     if (index < 0) rows.push(incoming);

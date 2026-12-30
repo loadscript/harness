@@ -135,6 +135,7 @@ import {
     type PageQuery
 } from './api';
 import type { InvalidThreadRow, RawTurnDocument, SessionView, ThreadRow, TurnRowView } from './view-model';
+import { effectiveDeletedThreadIdsOf, turnThreadIdOf } from './ui/threads';
 // The instance key the shell renders a conversation with (`ensureInstance`, ./main.ts).
 import type { HarnessDescriptor } from '../server/protocol';
 // The rank vocabulary (../types/index.ts `AgentRank`/`isAgentRank`): the frozen descriptor's
@@ -352,6 +353,29 @@ export const inactiveThreadLedgerOf = (
     return ids.length === 0 ? undefined : ids;
 };
 
+// Turn admission is a display decision, never a deletion of the raw transcript.
+// Keep rows without a persistent id: an old/orphan turn has no deletion evidence
+// and must remain visible and deletable. The same predicate is used by the initial
+// window and by older-page prepends so a retained server row cannot reappear.
+const deletedTurnIdsIn = (
+    rows: readonly { id: string; threadId?: string }[],
+    deletedThreads: ReadonlySet<string>
+): Set<string> =>
+    new Set(
+        rows
+            .map((row) => ({ id: row.id, threadId: turnThreadIdOf(row) }))
+            .filter((row) => row.threadId !== undefined && deletedThreads.has(row.threadId))
+            .map((row) => row.id)
+    );
+
+const visibleTurnRowsOf = <T extends { id: string; threadId?: string }>(
+    rows: readonly T[],
+    deletedThreads: ReadonlySet<string>
+): T[] => {
+    const deletedTurnIds = deletedTurnIdsIn(rows, deletedThreads);
+    return rows.filter((row) => !deletedTurnIds.has(row.id));
+};
+
 // Unreadable transcripts are a PROPERTY OF THE ROW (`transcript_state` +
 // `transcript_error`), so the invalid-thread list the dialogs render is derived
 // from the roster rather than fetched as a second document. `messages` stays
@@ -470,6 +494,16 @@ export const openSession = async (sessionId: string, options: OpenSessionOptions
 
     if (actions !== undefined) view.actions = actions.actions;
 
+    // The turns endpoint may still return rows retained by a soft delete. Filter
+    // only this display window: the raw/export composition reads those records
+    // again and keeps them for lossless transcript reconciliation.
+    const deletedThreads = effectiveDeletedThreadIdsOf(view);
+    view.turns = visibleTurnRowsOf(view.turns, deletedThreads);
+    const visibleTurnIds = new Set(view.turns.map((row) => row.id));
+    for (const turnId of Object.keys(view.displays)) {
+        if (!visibleTurnIds.has(turnId)) delete view.displays[turnId];
+    }
+
     // Display trees for the visible tail, fetched concurrently because they are
     // independent identified reads. A failed tree is left ABSENT (the tile renders
     // from its row), never guessed at. `visibleTurns: 0` must fetch NOTHING — and
@@ -515,10 +549,22 @@ export type OlderPage = {
     revision: number;
 };
 
+export type OlderTurnOptions = {
+    limit?: number;
+    visibleTurns?: number;
+    // The current display document supplies the roster/ledger when a caller has
+    // one. The structural fields also make the pure facade usable by metadata-only
+    // embedders without manufacturing a full SessionView.
+    view?: SessionView;
+    inactiveThreads?: readonly string[];
+    threadViews?: SessionView['threadViews'];
+    deletedThreadIds?: ReadonlySet<string> | readonly string[];
+};
+
 export const loadOlderTurns = async (
     sessionId: string,
     cursor: string | null | undefined,
-    options: { limit?: number; visibleTurns?: number } = {}
+    options: OlderTurnOptions = {}
 ): Promise<OlderPage> => {
     if (cursor === null || cursor === undefined || cursor.length === 0) {
         return { rows: [], displays: {}, nextCursor: null, revision: 0 };
@@ -530,7 +576,20 @@ export const loadOlderTurns = async (
         cursor
     });
 
-    const rows = ascRows(page);
+    const ledgerView =
+        options.view === undefined
+            ? options
+            : {
+                  ...options.view,
+                  ...(options.inactiveThreads === undefined ? {} : { inactiveThreads: [...options.inactiveThreads] }),
+                  ...(options.threadViews === undefined ? {} : { threadViews: options.threadViews })
+              };
+    const deletedThreads = effectiveDeletedThreadIdsOf(ledgerView);
+    for (const id of options.deletedThreadIds ?? []) deletedThreads.add(id);
+
+    const allRows = ascRows(page);
+    const rows = visibleTurnRowsOf(allRows, deletedThreads);
+    const deletedTurnIds = deletedTurnIdsIn(allRows, deletedThreads);
     const displays: Record<string, TurnDisplay> = {};
     const visible = options.visibleTurns ?? rows.length;
 
@@ -542,7 +601,9 @@ export const loadOlderTurns = async (
 
     const trees = await Promise.allSettled(tail.map((row) => getTurnDisplaySafely(sessionId, row.id)));
     trees.forEach((tree, index) => {
-        if (tree.status === 'fulfilled' && tree.value !== undefined) displays[tail[index].id] = tree.value;
+        if (tree.status === 'fulfilled' && tree.value !== undefined && !deletedTurnIds.has(tail[index].id)) {
+            displays[tail[index].id] = tree.value;
+        }
     });
 
     return { rows, displays, nextCursor: page.nextCursor, revision: page.revision };
@@ -553,15 +614,25 @@ export const loadOlderTurns = async (
 // the server's recorded order; the client never re-sorts (a re-sort would move a
 // turn the reader is looking at).
 export const prependTurns = (view: SessionView, page: OlderPage): SessionView => {
+    // Re-read the ledger for every prepend. A roster-only revival (a live row with
+    // the same id) retracts the deletion, while a retained deleted row is filtered
+    // again even when the older page overlaps the window already on screen.
+    const deletedThreads = effectiveDeletedThreadIdsOf(view);
+    const allRows = [...page.rows, ...view.turns];
+    const deletedTurnIds = deletedTurnIdsIn(allRows, deletedThreads);
     const known = new Set(view.turns.map((row) => row.id));
-    const fresh = page.rows.filter((row) => !known.has(row.id));
+    const fresh = visibleTurnRowsOf(page.rows, deletedThreads).filter((row) => !known.has(row.id));
 
-    view.turns = [...fresh, ...view.turns];
+    view.turns = [...fresh, ...view.turns].filter((row) => !deletedTurnIds.has(row.id));
     view.olderCursor = page.nextCursor;
     view.turnsRevision = page.revision;
 
     for (const [turnId, tree] of Object.entries(page.displays)) {
+        if (deletedTurnIds.has(turnId)) continue;
         if (view.displays[turnId] === undefined) view.displays[turnId] = tree;
+    }
+    for (const turnId of Object.keys(view.displays)) {
+        if (deletedTurnIds.has(turnId)) delete view.displays[turnId];
     }
 
     return view;
@@ -1337,7 +1408,6 @@ export const frozenDescriptorOf = (definition: SessionDefinitionResource): Harne
                   )
               }),
         builtin: card.builtin,
-        required: card.required,
         editable: true
     };
 };

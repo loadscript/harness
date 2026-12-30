@@ -140,7 +140,6 @@ const card: HarnessCard = {
     agents: ['instruct'],
     tools: ['read'],
     builtin: true,
-    required: false,
     definition_revision: 3
 };
 
@@ -973,7 +972,6 @@ describe('loadBootstrap', () => {
                     agents: ['instruct'],
                     tools: ['read'],
                     builtin: true,
-                    required: false,
                     definitionRevision: 3
                 }
             ],
@@ -1785,15 +1783,6 @@ describe('descriptor rows', () => {
         builtin: true,
         definition_revision: 3,
         ...overrides
-    });
-
-    it('maps required independently of builtin provenance', async () => {
-        const module = await import('./api');
-        const view = module.descriptorOf(card({ builtin: false, required: true }) as never);
-
-        expect(view.required).toBe(true);
-        expect(view.builtin).toBe(false);
-        expect(module.descriptorOf(card() as never).required).toBe(false);
     });
 
     it('maps agent_colors onto agentColors on an identified definition, copying the map', async () => {

@@ -40,7 +40,6 @@ const definition = (overrides: Partial<HarnessDefinition> = {}): HarnessDefiniti
     agents: ['instruct'],
     tools: ['read'],
     builtin: true,
-    required: false,
     definition_revision: 3,
     core_tools: ['toolRequest', 'tasks'],
     agent_models: { instruct: 'gpt-5' },

@@ -268,10 +268,12 @@ describe('F7 — the retired list joins the roster as positive evidence', () => 
         ]);
         expect(rosterDeletionsOf([], roster)).toEqual(['thread-15', 'thread-16']);
 
-        // A payload that carries NO roster key at all is the different case, and it stays silent: the
-        // adapter answers "this document has no roster" and the board renders what it always did.
-        expect(sessionThreadsOf({ inactiveThreads: ['thread-15'] })).toEqual([]);
-        expect(deletedThreadIdsOf(sessionThreadsOf({ inactiveThreads: ['thread-15'] }))).toEqual([]);
+        // A metadata-only payload has no roster key, but the inactive ledger is still
+        // positive deletion evidence. The retired placeholder is synthesized even
+        // though there is no live row to join it to.
+        const metadataOnly = sessionThreadsOf({ inactiveThreads: ['thread-15'] });
+        expect(metadataOnly.map((row) => [row.id, row.deleted])).toEqual([['thread-15', true]]);
+        expect(deletedThreadIdsOf(metadataOnly)).toEqual(['thread-15']);
     });
 
     it('infers nothing for a session that never retired one', () => {

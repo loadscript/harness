@@ -786,7 +786,7 @@ export const requestResource = async <T>(
 // caller never sends `?status=undefined` and never invents a filter spelling: the
 // keys come from the spec's query parameters (`limit`, `cursor`, `order`,
 // `thread_id`, `status`, `agent`, `origin`, `enabled`, `role`, `q`, `group`,
-// `availability`, `harness`).
+// `availability`, `harness`, `include_inactive`).
 export type PageQuery = {
     limit?: number;
     cursor?: string | null;
@@ -803,6 +803,8 @@ export type PageQuery = {
     availability?: string;
     /** Recorded-event `type` filter accepted by the turn events route. */
     type?: string;
+    /** Raw/export reads include soft-deleted threads and their retained turns; canonical pages omit them. */
+    include_inactive?: boolean;
 };
 
 export const pageParams = (query: PageQuery = {}): string => {
@@ -832,6 +834,7 @@ export const pageParams = (query: PageQuery = {}): string => {
     if (query.harness !== undefined) params.set('harness', query.harness);
     if (query.availability !== undefined) params.set('availability', query.availability);
     if (query.type !== undefined) params.set('type', query.type);
+    if (query.include_inactive !== undefined) params.set('include_inactive', String(query.include_inactive));
 
     // `?` only when there is something to send: the root and health reads carry
     // no query, and an empty `?` would be a different cache key for no reason.
@@ -1589,7 +1592,8 @@ export const getSessionToolSource = (id: string, name: string): Promise<SessionT
 
 // `GET /sessions/{id}/turns` — the compact ROWS. `order: 'desc'` answers newest
 // first for a tail-following client, which is what a session open asks for; the
-// cursor then walks OLDER rows, which is what "load older" is.
+// cursor then walks OLDER rows, which is what "load older" is. Raw export alone
+// passes `include_inactive: true` so retained deleted-family turns remain addressable.
 export const listTurns = (id: string, query: PageQuery = {}): Promise<Page<TurnSummary>> =>
     request<TurnSummaryPage>(
         `${HARNESS_ROUTES.sessionsBySessionIdTurns(encodeURIComponent(id))}${pageParams(query)}`
@@ -1753,7 +1757,8 @@ export const getAttachment = (id: string, turnId: string, attachmentId: string):
 
 // `GET /sessions/{id}/threads` — the roster as SIGNALS. The committed transcript
 // (each entry bounded at 65,536 bytes) is deliberately absent, which is what makes
-// a 256-conversation roster a bounded read.
+// a 256-conversation roster a bounded read. Canonical pages hide inactive rows;
+// the lossless export explicitly opts into them with `include_inactive: true`.
 export const listThreads = (id: string, query: PageQuery = {}): Promise<Page<ThreadSummary>> =>
     request<ThreadSummaryPage>(`${HARNESS_ROUTES.sessionsBySessionIdThreads(encodeURIComponent(id))}${pageParams(query)}`).then(pageOf);
 
@@ -2115,8 +2120,6 @@ export type HarnessCardView = {
     // default keeps its exact previous shape. Session scope freezes this value at creation.
     defaultModel?: string;
     builtin: boolean;
-    // Deployment-required policy; `builtin` remains only a provenance flag.
-    required: boolean;
     definitionRevision: number;
     agentModels?: Record<string, string>;
     agentInstructions?: Record<string, string>;
@@ -2173,8 +2176,6 @@ export const descriptorOf = (card: HarnessCard | HarnessDefinition): HarnessCard
         ? { defaultModel: card.default_model.trim() }
         : {}),
     builtin: card.builtin,
-    // Older hosts may not emit the new policy field; absence means an ordinary deletable card.
-    required: card.required === true,
     definitionRevision: card.definition_revision,
     ...('agent_models' in card && card.agent_models !== undefined ? { agentModels: { ...card.agent_models } } : {}),
     ...('agent_instructions' in card && card.agent_instructions !== undefined

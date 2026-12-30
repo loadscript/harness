@@ -268,13 +268,19 @@ export const sessionThreadsOf = (session: unknown): SessionThreadEntry[] => {
     // view contract removes. The raw roster is still read when present (a raw snapshot document
     // from an explicit export, an older server), so one adapter serves both surfaces.
     const compact = Array.isArray(session.threadViews);
+    const hasRoster = compact || Array.isArray(session.threads);
+    const retiredIds = inactiveThreadIdsOf(session);
+    // A metadata-only document has no roster key, but its retired ledger is still
+    // authoritative deletion evidence. Do not return before joining that ledger;
+    // an entirely legacy document (no roster and no ledger) keeps the old [] result.
+    if (!hasRoster && retiredIds.length === 0) return [];
     const value = compact ? session.threadViews : session.threads;
-    if (!Array.isArray(value)) return [];
+    const rows = Array.isArray(value) ? value : [];
 
     const threads: SessionThreadEntry[] = [];
     const seen = new Set<string>();
 
-    for (const entry of value) {
+    for (const entry of rows) {
         if (!isObjectLike(entry)) continue;
 
         const id = nonEmptyString(entry.id);
@@ -393,7 +399,6 @@ export const sessionThreadsOf = (session: unknown): SessionThreadEntry[] => {
     //      comes from the compiled display tree, which names the thread itself
     //      (ui/turns.ts `paintCompiledSection` → `learnedThreads`). Its label is its own id, so a
     //      retired id consumes NO per-agent ordinal and cannot renumber a live conversation's name.
-    const retiredIds = inactiveThreadIdsOf(session);
     for (const id of retiredIds) {
         const existing = threads.find((entry) => entry.id === id);
 
@@ -481,6 +486,39 @@ const rosterIdsOf = (entries: readonly SessionThreadEntry[]): Set<string> =>
  */
 export const deletedThreadIdsOf = (entries: readonly SessionThreadEntry[]): string[] =>
     entries.filter((entry) => entry.deleted === true).map((entry) => entry.id);
+
+// The ids of actual LIVE roster rows, as distinct from the deleted placeholders
+// and invalid-transcript partials synthesized by `sessionThreadsOf`. This is the
+// revival evidence used by callers that merge a newer roster with retained state.
+export const liveThreadIdsOf = (session: unknown): Set<string> => {
+    if (!isObjectLike(session)) return new Set<string>();
+
+    const compact = Array.isArray(session.threadViews);
+    const value = compact ? session.threadViews : session.threads;
+    if (!Array.isArray(value)) return new Set<string>();
+
+    const ids = new Set<string>();
+    for (const entry of value) {
+        if (!isObjectLike(entry) || entry.inactive === true) continue;
+        const id = nonEmptyString(entry.id);
+        if (id !== undefined && nonEmptyString(entry.agent) !== undefined) ids.add(id);
+    }
+    return ids;
+};
+
+// The effective deletion set for one session document. `sessionThreadsOf` has
+// already applied the row-first revival rule: a live roster row removes the id
+// from the deleted result even when a stale header ledger still names it. Use
+// this set at every turn-admission boundary; a row with no thread id (the
+// legacy/orphan case) is deliberately not matched and remains visible.
+export const effectiveDeletedThreadIdsOf = (session: unknown): Set<string> => {
+    const deleted = new Set(deletedThreadIdsOf(sessionThreadsOf(session)));
+    // Keep this explicit at the admission boundary as well as in the adapter:
+    // a live row is the newer word, even if a caller assembled a roster with a
+    // stale header ledger.
+    for (const id of liveThreadIdsOf(session)) deleted.delete(id);
+    return deleted;
+};
 
 /**
  * The conversations the NEW roster reports gone, given the roster the board is replacing (`previous`).

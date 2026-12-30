@@ -128,6 +128,17 @@ const emptyAfterDelete = (): SessionSnapshot =>
         threads: []
     }) as SessionSnapshot;
 
+// The server's soft-delete shape: the row and its turn are RETAINED, while the
+// visible roster filters the row and the session header carries the durable id.
+const retainedAfterDelete = (): SessionSnapshot =>
+    ({
+        ...active(),
+        updatedAt: 30,
+        inactiveThreads: ['thread-a'],
+        threads: [thread({ inactive: true, inactiveAt: 29 })],
+        turns: [turn()]
+    }) as SessionSnapshot;
+
 const bootstrap = (session: SessionSnapshot): Record<string, unknown> => ({
     rootPath: '/api',
     presets: [descriptor()],
@@ -687,6 +698,77 @@ it('sends exactly one DELETE however often the phone reader taps', async () => {
     await flush();
     expect(document.querySelector('.tile')).toBeNull();
     expect(document.querySelector('.composer-target')?.textContent).toBe('New thread (m1)');
+});
+
+it('re-reads an already-deleted thread after a 404 without resurrecting it', async () => {
+    let current = active();
+    localStorage.setItem(SESSION_KEY, 's1');
+
+    const calls = stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap(current));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions/s1' && method === undefined) return json({ session: current });
+        if (url === '/api/sessions/s1/threads/thread-a' && method === 'DELETE') {
+            // Another tab already retired the row. The 404 path re-reads the
+            // retained document instead of treating the turn as hard-deleted.
+            current = retainedAfterDelete();
+            return json({ error: { message: 'Unknown thread "thread-a"' } }, 404);
+        }
+        return undefined;
+    });
+
+    await import('./main');
+    await flush();
+    expect(document.querySelector('.conversation[data-thread-id="thread-a"]')).not.toBeNull();
+
+    byClass('.tile-select', 'button').click();
+    await flush();
+    byClass('.tile-transcript-action .thread-delete', 'button').click();
+    await flush();
+    await flush();
+
+    expect(calls.filter((call) => call.method === 'DELETE')).toEqual([
+        { url: '/api/sessions/s1/threads/thread-a', method: 'DELETE' }
+    ]);
+    expect(document.querySelector('.log .notice[data-tone="error"]')?.textContent ?? '').toBe('');
+    expect(document.querySelector('.conversation[data-thread-id="thread-a"]')).toBeNull();
+
+    // Re-open through the real shell pill and reconcile once more. The retained
+    // server row must not resurrect the card or its focus panel.
+    byClass('.session-cycle', 'button').click();
+    await flush();
+    await flush();
+    expect(document.querySelector('.conversation[data-thread-id="thread-a"]')).toBeNull();
+    expect(document.querySelector('.thread-focus-panel')).toBeNull();
+});
+
+it('hides a retained root turn on a cold reload with an empty local tombstone set', async () => {
+    const current = retainedAfterDelete();
+    localStorage.setItem(SESSION_KEY, 's1');
+
+    stubFetch((url, method) => {
+        if (url === '/api') return json(bootstrap(current));
+        if (url === '/api/models') return json({ models: ['m1'] });
+        if (url === '/api/sessions/s1' && method === undefined) return json({ session: current });
+        if (url === '/api/sessions/s1/threads/thread-a' && method === 'DELETE') {
+            return json({ error: { message: 'Unknown thread "thread-a"' } }, 404);
+        }
+        return undefined;
+    });
+
+    await import('./main');
+    await flush();
+
+    // The turns route still returns the retained row, but the inactive header
+    // ledger and filtered roster are enough to keep its root card off the board.
+    expect(document.querySelector('.conversation[data-thread-id="thread-a"]')).toBeNull();
+    expect(document.querySelector('.tile')).toBeNull();
+
+    byClass('.session-cycle', 'button').click();
+    await flush();
+    await flush();
+    expect(document.querySelector('.conversation[data-thread-id="thread-a"]')).toBeNull();
+    expect(document.querySelector('.thread-focus-panel')).toBeNull();
 });
 
 

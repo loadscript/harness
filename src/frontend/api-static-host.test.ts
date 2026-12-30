@@ -50,7 +50,6 @@ const card = {
     agents: ['writer'],
     tools: [],
     builtin: true,
-    required: false,
     definition_revision: 1
 };
 
@@ -66,7 +65,6 @@ const cardView = {
     agents: ['writer'],
     tools: [],
     builtin: true,
-    required: false,
     definitionRevision: 1
 };
 

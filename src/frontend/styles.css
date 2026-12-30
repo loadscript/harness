@@ -712,16 +712,12 @@ body.is-resizing-rail {
     grid-column: 2;
 }
 
-/* A hint is a full-width third line, never a third column. Required-policy and
-   failure hints use this same visible line so the reason does not depend on a
-   disabled button's hover tooltip or the topbar's hidden status detail. */
+/* A hint is a full-width third line, never a third column. Failure hints use this
+   visible line so the reason does not depend on a button's hover tooltip or the
+   topbar's hidden status detail. */
 .harness-delete-hint {
     grid-column: 1 / -1;
     margin: 0;
-}
-
-.harness-row[data-required='true'] .harness-delete-hint {
-    color: var(--warn);
 }
 
 .harness-delete-hint[role='alert'] {

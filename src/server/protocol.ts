@@ -478,9 +478,6 @@ export type HarnessDescriptor = {
     // only: every harness in the in-memory registry is an editable application copy
     // of a template or a client-created harness.
     builtin: boolean;
-    // Deployment policy, independent of `builtin`: required custom manifest descriptors are still
-    // protected and cannot be deleted until the deployment changes.
-    required: boolean;
     // COMPATIBILITY ONLY (R20.1): always true. Every registry entry is editable —
     // the shipped templates are starting copies, and PATCH produces a new immutable
     // entry. Retained because existing clients read the field; a client must not
